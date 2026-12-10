@@ -11,10 +11,14 @@ public class ExportSettings
     public int MaxTextureSize { get; set; }
     /// <summary>MP: the same for a map or prefab (hundreds of textures).</summary>
     public int MapTextureSize { get; set; } = 1024;
+    /// <summary>MP: on maps and prefabs, each texture only as large as the objects using it need (up to MapTextureSize).</summary>
+    public bool MapTextureSizeByObject { get; set; } = true;
+    /// <summary>MP: for scenes rendered in Unreal: Blender makes light previews; textures go out at full size for UE.</summary>
+    public bool BridgeImport { get; set; }
     /// <summary>MP: every Nth line of a landscape's grid imported (1: all).</summary>
     public int LandscapeDetail { get; set; } = 1;
-    /// <summary>MP: the cap an export of this type uses.</summary>
-    public int TextureCapFor(EExportType type) => type is EExportType.World or EExportType.Prefab ? MapTextureSize : MaxTextureSize;
+    /// <summary>MP: the cap an export of this type uses. None on a Bridge import: UE streams the mips itself.</summary>
+    public int TextureCapFor(EExportType type) => BridgeImport ? 0 : type is EExportType.World or EExportType.Prefab ? MapTextureSize : MaxTextureSize;
     public bool ExportMaterials { get; set; } = true;
     public EMeshFormat MeshFormat { get; set; } = EMeshFormat.UEFormat;
     public EMeshQuality MeshQuality { get; set; } = EMeshQuality.All;
@@ -24,7 +28,7 @@ public class ExportSettings
     public ESoundFormat SoundFormat { get; set; } = ESoundFormat.WAV;
     public bool OpenFoldersOnExport { get; set; } = false;
 
-    public ExportOptions CreateExportOptions(bool includeDisabledMeshSections = false)     // MP
+    public ExportOptions CreateExportOptions(bool includeDisabledMeshSections = false)
     {
         return new ExportOptions(
             meshFormat: MeshFormat,
@@ -37,7 +41,7 @@ public class ExportSettings
             },
             compressionFormat: CompressionFormat,
             exportMorphTargets: true,
-            includeDisabledMeshSections: includeDisabledMeshSections,     // MP
-            exportMaterials: false);
+            exportMaterials: false,
+            includeDisabledMeshSections: includeDisabledMeshSections);
     }
 }

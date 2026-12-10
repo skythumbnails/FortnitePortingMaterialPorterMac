@@ -346,6 +346,7 @@ def settle(context):
     they now stand. Needed because a child hangs from its bone's tail and FP shortens some bones
     after the effects are placed (Exalted Ice King's eyes sank to the neck)."""
     from . import effect_replay
+    from .bridge_import import on as bridge
     from .hook import _log
     roots, context.mp_deferred_effects = getattr(context, "mp_deferred_effects", None) or [], None
     for root in roots:
@@ -356,6 +357,8 @@ def settle(context):
                 values = list(root.get(KEY_OFFSET) or [])
                 offset = Matrix([values[i:i + 4] for i in range(0, 16, 4)]) if len(values) == 16 else None
                 on_bone(root, root[KEY_BONE], offset)
+            if bridge(context):
+                continue
             for line in effect_replay.play(root):
                 _log(line)
         except Exception as e:      # the pieces stay as imported
@@ -500,6 +503,27 @@ def finish(context, mesh, root):
     if fx.get("Repeats"):
         root[effect_replay.KEY_REPEATS] = [int(x) for x in fx["Repeats"]]
         root[effect_replay.KEY_LENGTHS] = [int(x) for x in fx.get("Lengths") or []]
+    from .bridge_import import on as bridge
+    if bridge(context):
+        # UE plays it (Bridge import): placed, its still pieces out of sight; a character's still settles on its bone
+        root["mp_level_system"] = str(fx.get("System") or "")
+        root[effect_replay.KEY_SCALE] = float(context.scale)     # UE sizes the effect by it
+        if fx.get("Sockets"):
+            root[effect_replay.KEY_SOCKETS] = ",".join(fx["Sockets"])
+        for name, value in (fx.get("User") or {}).items():
+            root[name] = value
+        for node in root.children:
+            for piece in node.children:
+                piece.hide_render = piece.hide_viewport = True
+        if (waiting := getattr(context, "mp_deferred_effects", None)) is not None:
+            waiting.append(root)
+            return
+        # one sent on its own (Effects page, contrail, emote): UE starts it at the current frame, looped as the replay would
+        if effect_replay.KEY_START not in root:
+            root[effect_replay.KEY_START] = scene.frame_current
+        if effect_replay.KEY_LOOP not in root:
+            root[effect_replay.KEY_LOOP] = not root.get(effect_replay.KEY_REPEATS) and role not in ("trail", "swing", "event", "impact")
+        return
     if not fx.get("Exports"):
         # nothing can be played (GPU emitters only): its still pieces are put out of sight
         if root.parent is not None:

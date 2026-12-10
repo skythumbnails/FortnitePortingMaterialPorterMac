@@ -285,6 +285,8 @@ class OpenAttrs(Attrs):
 CUSTOM_SNIPPETS = {
     # MF_FPMeshCameraOffset: a first-person mesh's own offset where FP is set, else the one passed
     "if(FP) { return WPO_FP; } return WPO;": "custom_fp_select",
+    # MF_WPO_Rigid_Transform (Asteria trees): the bend's axis comes from the mesh's own normal
+    "return Parameters.PreSkinnedNormal;": "custom_preskinned_normal",
     # NaN: UE drops a vertex given one (shell layers culled at a distance, MF_Fur_Shells).
     # The If branch that gives it is never taken here: Blender keeps every layer
     "const float fNaN = 0.0f / 0.0f; return fNaN;": "custom_nan",
@@ -321,6 +323,11 @@ CUSTOM_HASHES = {
     "7b8cb983": "custom_identity",          # Scalar
     "1e3af51b": "custom_select3",           # Select == 1 ? A : Select == 2 ? B : C
     "85321e46": "custom_select_eq4",        # if Select == 1 A, == 2 B, == 3 C, else D (LEGO face atlas channels)
+    "3772371b": "custom_cp_description",    # CommonPartsIdToDescription: LEGO common part index -> stud size
+    "09e36d19": "custom_quadrant_offset",   # QuadrantToOffset: a corner stud's cut plane
+    "cbf09350": "custom_stud_ray",          # Ray Intersection: an analytic stud, ray traced
+    "d5ca3455": "custom_determinant_sign",  # In * GetPrimitive_DeterminantSign_FromFlags(...)
+    "53cda6e1": "custom_multi_bump_logo",   # MultiBumpLogo: a stud's logo, stepped height map then normal
     "c8faff65": "custom_light_direction",   # return View.DirectionalLightDirection;
     "d30c1e33": "custom_light_color",       # return View.DirectionalLightColor;
     "fae396a2": "custom_world_to_clip",     # mul(float4(In.xyz, 1), WorldToClip)
@@ -450,7 +457,6 @@ def custom_handler(p):
 # scene inputs of renderer-only stand-ins. The coverage census skips them.
 UNREAD_PINS = {
     "*": {"CoordinatesDX", "CoordinatesDY", "MipValue", "AutomaticViewMipBiasValue"},
-    "DDX": {"Value"}, "DDY": {"Value"},
     "DepthFade": {"FadeDistance"}, "SceneDepth": {"Input"}, "SceneColor": {"Input"},
     "SceneDepthWithoutWater": {"Input"},
     "SceneTexture": {"Coordinates"}, "DistanceFieldApproxAO": {"BaseDistance", "Radius", "Normal", "Position"},
@@ -541,16 +547,26 @@ def reuse_key(v):
 
 
 _GRAPHS = {}
+_VERSIONS = [None]  # during an import: {path: its file version} (a stat per load was 14 s of a map cell)
+
+
+def remember_versions(on):
+    _VERSIONS[0] = {} if on else None
 
 
 def load_graph(path):
     """A graph dump, parsed once per file version: a map's materials share masters and
     functions, and parsing them was a tenth of the build. Graphs are not modified once made."""
-    try:
-        st = os.stat(path)
+    seen = _VERSIONS[0]
+    key = seen.get(path) if seen is not None else None
+    if key is None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return Graph(path)
         key = (path, st.st_mtime_ns, st.st_size)
-    except OSError:
-        return Graph(path)
+        if seen is not None:
+            seen[path] = key
     g = _GRAPHS.get(key)
     if g is None:
         if len(_GRAPHS) > 600:
@@ -561,6 +577,7 @@ def load_graph(path):
 
 PIXEL_NORMAL = "PixelNormalWS"     # a function group's PixelNormalWS input (env.group_input fills it)
 NORMAL_PASS = "Normal pass"        # the frame the Normal's own pass is made in (Translator.normal_pass)
+SCENE_PASS = "Scene behind"        # the frame of Emissive with SceneColor 1 (Translator.emissive_per_scene)
 
 
 def comps3(s):

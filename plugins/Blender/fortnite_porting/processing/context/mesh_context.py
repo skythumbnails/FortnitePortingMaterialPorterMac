@@ -183,7 +183,7 @@ class MeshImportContext(LightImportMixin):     # MP: spot and rect lights
             mp.actor(self, index)     # MP: a count every so often, not a line per actor
 
         mesh_name = path.split(".")[1]
-        if self.type in [EExportType.PREFAB, EExportType.WORLD] and (existing_mesh_data := bpy.data.meshes.get(mesh_name + "_LOD0")):
+        if self.type in [EExportType.PREFAB, EExportType.WORLD] and (existing_mesh_data := mp.shared_mesh(mesh_name)):     # MP: any LOD the first copy read
             imported_object = bpy.data.objects.new(name, existing_mesh_data)
             self.collection.objects.link(imported_object)
             
@@ -226,6 +226,7 @@ class MeshImportContext(LightImportMixin):     # MP: spot and rect lights
                         
                     color = color_data[vertex_index]
                     vertex_color.data[loop_index].color = color[0] / 255, color[1] / 255, color[2] / 255, color[3] / 255
+            mp.override_colors(imported_mesh.data, color_data)     # MP
 
         # Only add preskinned attributes if they don't already exist
         if imported_mesh is not None and imported_mesh.data.attributes.get("PS_LOCAL_POSITION") is None:
@@ -472,4 +473,4 @@ class MeshImportContext(LightImportMixin):     # MP: spot and rect lights
 
         mesh_path = os.path.join(self.assets_root, path.split(".")[0] + ".uemodel")
 
-        return UEFormatImport(options).import_file(mesh_path)
+        return mp.import_mesh_file(options, mesh_path)     # MP: exact vertex colours

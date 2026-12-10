@@ -15,7 +15,8 @@ import re
 
 import bpy
 
-from . import landscape_layers, world
+from . import display_lut, landscape_layers, world
+from .images import own
 from .ue_graph.core import section_name
 from .ue_graph import BOUNDS_MAX, BOUNDS_MIN, PART_BOUNDS_MAX, PART_BOUNDS_MIN, PIXEL_NORMAL, WATER_DEPTH_DEFAULT, Val
 
@@ -59,7 +60,7 @@ def _load(path, w, h):
         except ReferenceError:      # removed since loading
             pass
     known = len(bpy.data.images)
-    img = bpy.data.images.load(path, check_existing=True)
+    img = own(bpy.data.images.load(path, check_existing=True))
     if len(bpy.data.images) == known and w and h and tuple(img.size) != (w, h):
         img.reload()
     _LOADED[path] = img
@@ -949,6 +950,7 @@ class MaterialEnv:
         for kind in ("scalars", "vectors"):
             if name in c.get(kind, {}):
                 default = float(c[kind][name]) if kind == "scalars" else tuple(c[kind][name])
+                default = world.NO_PLAYER.get(name, default)
                 # Without a time of day in the file a collection only holds its defaults (the sun's direction
                 # aside: it follows the scene's lamp). They are folded in as values so what reads them folds
                 # away too (a character's TODColor Adjustment, Scalar Time of Day).
@@ -1001,8 +1003,12 @@ class MaterialEnv:
             # all colours, read black)
             if img.alpha_mode != 'CHANNEL_PACKED':
                 img.alpha_mode = 'CHANNEL_PACKED'
+            if "Cap" in rec:        # one image per texture in the scene, the largest (texture_sizes)
+                from .texture_sizes import adopt
+                img["mp_path"] = key
+                adopt(self.app, img, key, rec["Cap"])
         if img is None:
-            img = bpy.data.images.get("MP missing") or bpy.data.images.new("MP missing", 4, 4)
+            img = own(bpy.data.images.get("MP missing") or bpy.data.images.new("MP missing", 4, 4))
         self._images[key] = img
         return img
 
@@ -1059,6 +1065,8 @@ class MaterialEnv:
 
     def volume(self, key):
         self.reusable = False
+        if display_lut.is_game_lut(key):
+            return display_lut.image(), display_lut.SIZE, display_lut.SIZE
         rec = self._record(key)
         img = self._image(key, rec)
         if rec is None:
@@ -1091,7 +1099,7 @@ class MaterialEnv:
             name = short if i == 0 else "%s [%d]" % (short, i)
             img = bpy.data.images.get(name)
             if img is None or tuple(img.size) != (w, sh):
-                img = bpy.data.images.new(name, w, sh, alpha=True, float_buffer=stack.is_float)
+                img = own(bpy.data.images.new(name, w, sh, alpha=True, float_buffer=stack.is_float))
             img.alpha_mode = 'CHANNEL_PACKED'     # alpha is data, as in UE (see _image)
             # before the pixels: a colour space change regenerates a generated image's buffer (blank)
             img.colorspace_settings.name = stack.colorspace_settings.name

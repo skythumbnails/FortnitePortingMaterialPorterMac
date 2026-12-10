@@ -71,6 +71,7 @@ public partial class MaterialPorterService
     private async Task<object?> TestRouteAsync(string route, NameValueCollection query)
     {
         if (OwnerRoutes != null && await OwnerRoutes(route, query) is { } owned) return owned;
+        if (route == "fork-perf") return ExportPerf.Snapshot(query["reset"] == "1");
         if (route == "fork-restart")
         {
             Avalonia.Threading.Dispatcher.UIThread.Post(() => AppServices.App.Restart());
@@ -458,10 +459,56 @@ public partial class MaterialPorterService
                 if (query["search"] is { } search) context.FlatSearchFilter = context.FlatSearchText = search;
             });
             await Task.Delay(TimeSpan.FromSeconds(double.TryParse(query["wait"], System.Globalization.CultureInfo.InvariantCulture, out var settle) ? settle : 8));
+            // menu=1: the first listed item's context menu, opened, with its entries as shown
+            var menu = query["menu"] != "1" ? null : await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var owner = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Avalonia.Controls.Control>()
+                    .FirstOrDefault(c => c.ContextMenu is not null && c.DataContext is Models.Files.FlatItem or Models.Files.TreeItem { Type: Models.Files.ENodeType.File });
+                return owner;
+            });
+            var menuItem = menu is null ? null : await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => menu.DataContext);
+            if (menuItem is Models.Files.FlatItem hovered) await hovered.LoadPreviewAsync();     // the pointer over it reads its class
+            if (menu is not null)
+            {
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => menu.RaiseEvent(new Avalonia.Controls.ContextRequestedEventArgs()));     // a right-click
+                await Task.Delay(800);
+            }
             return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (query["path"] is { } file) SaveShot(window, file);
-                return new { flatItems = AppServices.Files.FlatViewAssetCache.Count, listed = context.FlatViewCollection.Count, context.UseFlatView };
+                var entries = menu?.ContextMenu!.Items.OfType<Avalonia.Controls.MenuItem>()
+                    .Select(i => new { i.Header, i.IsVisible, i.IsEffectivelyVisible, i.IsEnabled }).ToArray();
+                var item = menu?.DataContext;
+                menu?.ContextMenu!.Close();
+                return new { flatItems = AppServices.Files.FlatViewAssetCache.Count, listed = context.FlatViewCollection.Count, context.UseFlatView,
+                    menuOpen = menu?.ContextMenu?.IsOpen, menuFor = (item as Models.Files.FlatItem)?.Path ?? (item as Models.Files.TreeItem)?.FilePath,
+                    exportType = (item as Models.Files.FlatItem)?.ExportType ?? (item as Models.Files.TreeItem)?.ExportType, menu = entries };
+            });
+        }
+        if (route == "fork-material-meshes")
+        {
+            // what Files > Export onto Mesh offers for the material in file= (FortniteGame/Content/...uasset)
+            var file = query["file"] ?? throw new ArgumentException("file missing");
+            var material = await Game.Provider.LoadPackageObjectAsync(Exporter.FixPath(file));
+            var watch = Stopwatch.StartNew();
+            var found = await MaterialMeshes.FindAsync(Game.Provider, file, material.GetPathName());
+            if (query["dialog"] != "1") return new { material = material.GetPathName(), seconds = watch.Elapsed.TotalSeconds, found };
+            // dialog=1: the menu's action itself, its dialog shot to path= and closed
+            var shown = AppServices.App.Lifetime.MainWindow!;
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                shown.WindowState = Avalonia.Controls.WindowState.Normal;
+                AppServices.Navigation.App.Open<Views.FilesView>();
+            });
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => AppServices.FilesVM.ExportMaterialOntoMesh(file));
+            await Task.Delay(1500);
+            return await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                if (query["path"] is { } shot) SaveShot(shown, shot);
+                var dialog = AppServices.Info.DialogQueue.Current;
+                var answer = new { found, dialog = dialog?.Title, dialog?.Message, buttons = dialog?.Buttons.Select(b => b.Text).ToArray() };
+                await AppServices.Info.DialogQueue.Close();
+                return answer;
             });
         }
         if (route == "fork-mem")
@@ -483,6 +530,7 @@ public partial class MaterialPorterService
                 managedMB = GC.GetTotalMemory(false) / mb, heapMB = info.HeapSizeBytes / mb, fragmentedMB = info.FragmentedBytes / mb,
                 committedMB = info.TotalCommittedBytes / mb, generations = info.GenerationInfo.ToArray().Select(g => g.SizeAfterBytes / mb),
                 collections = Enumerable.Range(0, GC.MaxGeneration + 1).Select(GC.CollectionCount),
+                trim = new { FortnitePorting.Exporting.MaterialPorter.IdleTrim.State.Exporting, FortnitePorting.Exporting.MaterialPorter.IdleTrim.State.Pending },
             };
         }
         if (route == "fork-status")
@@ -580,6 +628,10 @@ public partial class MaterialPorterService
         }
         if (route == "fork-dump")
         {
+            // text=1: a plain file's text (configs: DefaultEngine.ini)
+            if (query["text"] == "1")
+                return new JValue(System.Text.Encoding.UTF8.GetString(await ((global::CUE4Parse.FileProvider.AbstractFileProvider) Game.Provider)
+                    .SaveAssetAsync(query["path"] ?? throw new ArgumentException("path missing"))));
             // A package's exports (name, type, outer, properties) as CUE4Parse reads them; full=1: each export as CUE4Parse
             // writes it (including what it reads outside the properties, e.g. a material's cached data);
             // game=<EGame> reads with that Unreal version instead (put back after).
@@ -886,8 +938,17 @@ public partial class MaterialPorterService
                 .Concat(PickedStyles(asset, query["styles"]))
                 .ToArray();
             using var assetMeta = AppServices.AppSettings.ExportSettings.CreateExportMeta(EExportLocation.Blender);
+            if (query["bridge"] == "1") assetMeta.Settings.BridgeImport = true;     // as a Bridge import exports it
             var assetSession = new ExportSession(assetMeta);
-            var assetData = await assetSession.RunAsync(() => [assetSession.CreateExport(asset.Name, asset, type, styles)]);
+            // onto=<material path>: the mesh with that material in every slot (Files > Export onto Mesh)
+            // placed=<material file>: placed as the component that shows it in game (the dialog's mesh buttons)
+            var onto = query["onto"] is { } ontoPath
+                ? new Exporting.MaterialPorter.ExportMaterialOntoMeshFileMeta { Material = await Game.Provider.LoadPackageObjectAsync<global::CUE4Parse.UE4.Assets.Exports.Material.UMaterialInterface>(ontoPath) }
+                : null;
+            if (onto is not null && query["placed"] is { } placedFile
+                && (await MaterialMeshes.FindAsync(Game.Provider, placedFile, onto.Material.GetPathName())).FirstOrDefault(f => f.MeshPath == asset.GetPathName()) is { } placed)
+                onto = new Exporting.MaterialPorter.ExportMaterialOntoMeshFileMeta { Material = onto.Material, Location = placed.Location, Rotation = placed.Rotation, Scale = placed.Scale, Slots = placed.Slots };
+            var assetData = await assetSession.RunAsync(() => [assetSession.CreateExport(asset.Name, asset, type, styles, onto)]);
             return new JRaw(JsonConvert.SerializeObject(new
             {
                 MetaData = new
@@ -911,6 +972,13 @@ public partial class MaterialPorterService
         using var meta = AppServices.AppSettings.ExportSettings.CreateExportMeta(EExportLocation.Blender);
         meta.WorldFlags = (query["actors"] == "0" ? 0 : EWorldFlags.Actors | EWorldFlags.InstancedFoliage) | (query["landscape"] == "1" ? EWorldFlags.Landscape : 0)
                          | (query["lights"] == "0" ? 0 : EWorldFlags.Lights) | (query["decals"] == "0" ? 0 : EWorldFlags.Decals) | (query["effects"] == "0" ? 0 : EWorldFlags.Effects) | (query["hidden"] == "1" ? EWorldFlags.Hidden : 0);
+        // project=1: a UEFN project map, all its cells' actor packages read in place of its level (as the Map page does)
+        if (query["project"] == "1")
+        {
+            var index = await Exporting.MaterialPorter.ProjectMapIndex.GetAsync(Game.Provider, path, ProjectFiles.MapCacheDir, System.Threading.CancellationToken.None);
+            meta.MPLevels = index.Cells.Values.SelectMany(c => c).ToList();
+            meta.MPActorPackages = index.Actors;
+        }
         var session = new ExportSession(meta);
         Exporting.Context.ExportContext.MaterialPorterActorFilter = query["actor"];
         if (query["track"] is { } track)

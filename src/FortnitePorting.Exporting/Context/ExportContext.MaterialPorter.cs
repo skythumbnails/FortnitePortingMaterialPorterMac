@@ -51,6 +51,11 @@ public partial class ExportContext
     /// <summary>The largest textures are exported at for this export's type (0: full size).</summary>
     public int TextureCap;
 
+    public void MaterialPorterBegin(ExportSettings settings, EExportType type)
+    {
+        TextureCap = settings.TextureCapFor(type);
+    }
+
     private readonly HashSet<string> _mpTexturesQueued = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether a texture's file needs writing: missing, or smaller than the mip this export's cap picks
@@ -62,7 +67,10 @@ public partial class ExportContext
         bool needed;
         try
         {
-            if (!File.Exists(path)) needed = true;
+            if (Meta.Settings.BridgeImport && CookedDds.DdsOnly(texture)) needed = !CookedDds.AtLeast(path, LargestWanted(texture));
+            else if (!File.Exists(path)) needed = true;
+            else if (Meta.Settings.BridgeImport && CookedDds.Applies(texture) && !File.Exists(CookedDds.PathFor(path))) needed = true;
+            else if (PngAtLeast(path, LargestWanted(texture))) needed = false;
             else
             {
                 var mip = TextureCap > 0 && texture is not UTextureCube ? texture.GetMipByMaxSize(TextureCap) : texture.GetFirstMip();
@@ -82,6 +90,41 @@ public partial class ExportContext
         if (!needed) return false;
         lock (_mpTexturesQueued) return _mpTexturesQueued.Add(path);
     }
+
+    /// <summary>A Bridge export's cooked DDS for UE, next to the PNG (timed for fork-perf). True when it replaces the PNG.</summary>
+    bool MPCookedDds(UTexture texture, string png)
+    {
+        if (!Meta.Settings.BridgeImport || !CookedDds.Applies(texture)) return false;
+        using var perf = ExportPerf.Stage("texture cooked dds");
+        return CookedDds.Write(texture, png, TextureCap) && CookedDds.DdsOnly(texture);
+    }
+
+    /// <summary>The size the cap allows from the texture's mip list, read without loading any pixels (the check below
+    /// loads the mip's data to see which mips exist, from the CDN for streamed textures).</summary>
+    (int X, int Y) LargestWanted(UTexture texture)
+    {
+        if (texture is UTextureCube || texture.PlatformData.Mips is not { Length: > 0 } mips) return (int.MaxValue, int.MaxValue);
+        var mip = TextureCap > 0 ? mips.FirstOrDefault(m => Math.Max(m.SizeX, m.SizeY) <= TextureCap) ?? mips[^1] : mips[0];
+        return (mip.SizeX, mip.SizeY);
+    }
+
+    /// <summary>Whether a PNG on disk is at least this large, from its header.</summary>
+    static bool PngAtLeast(string path, (int X, int Y) size)
+    {
+        Span<byte> head = stackalloc byte[24];
+        using var file = File.OpenRead(path);
+        if (file.Read(head) != 24 || head[0] != 0x89 || head[1] != (byte) 'P') return false;
+        var width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(head[16..]);
+        var height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(head[20..]);
+        return width >= size.X && height >= size.Y;
+    }
+
+    /// <summary>A mesh already on disk isn't serialized again: for UEFormat, whether it has a Nanite file follows from
+    /// its LODs, so the files are built only when written.</summary>
+    string MPExportMesh(UObject mesh, bool anyNaniteLod, Func<IReadOnlyList<CUE4Parse_Conversion.ExportFile>> build, bool embeddedAsset = false) =>
+        FileExportOptions.MeshFormat is CUE4Parse_Conversion.Options.EMeshFormat.UEFormat
+            ? ExportMeshFiles(mesh, Meta.Settings.ExportNanite && anyNaniteLod, build, embeddedAsset)
+            : ExportMeshFiles(mesh, build(), embeddedAsset);
 
     /// <summary>This export's steps, as the status log shows them.</summary>
     ExportTrace MPTrace => ExportTrace.Of(Meta);
@@ -117,7 +160,7 @@ public partial class ExportContext
                 Hidden = Meta.WorldFlags.HasFlag(EWorldFlags.Hidden),
             };
             var scan = new MapScan { Name = package, Key = package };
-            var reader = new MapReader(new MapGame { Provider = FileProvider }, options, scan);
+            var reader = new MapReader(new MapGame { Provider = FileProvider }, options, scan) { ActorPackages = Meta.MPActorPackages };
             // UEFN island cells aren't in the runtime hash (FP never visits them); read them too
             var levels = Meta.MPLevels ?? [package, ..IslandCells(level, package)];
             try
@@ -408,9 +451,13 @@ public partial class ExportContext
     }
 
     /// <summary>One particle system as the world export's record: world transform, system path and user parameters.</summary>
-    private static ExportEffect Effect(MapEffect e)
+    private ExportEffect Effect(MapEffect e)
     {
-        var export = new ExportEffect { Name = e.Name, System = e.System, Parameters = e.Parameters, MPHidden = e.Hidden ? true : null, MPLayer = e.Layer };
+        var export = new ExportEffect
+        {
+            Name = e.Name, System = e.System, Parameters = e.Parameters, MPHidden = e.Hidden ? true : null, MPLayer = e.Layer,
+            MPPieces = BridgeEffectPieces(e.System),
+        };
         SetMaterialPorterTransform(export, e.World);
         return export;
     }

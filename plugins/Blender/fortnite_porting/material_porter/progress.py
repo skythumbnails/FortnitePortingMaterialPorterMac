@@ -9,6 +9,7 @@ import bpy
 
 from ..logger import Log
 from ..processing.enums import EExportType, EPrimitiveExportType
+from .stepped import keep_alive
 
 MAPS = (EExportType.WORLD, EExportType.PREFAB)
 # fetched from the app per material, in the order the line names them
@@ -24,10 +25,12 @@ def took(t0):
 
 
 def stage(text):
+    keep_alive()
     Log.info(text)
 
 
 def item(text, t0=None):
+    keep_alive()
     Log.info("    " + text + (" (%s)" % took(t0) if t0 is not None else ""))
 
 
@@ -55,7 +58,9 @@ def _meshes(data):
 
 def export_begin(ctx, data):
     """What the export holds: its meshes and the materials they end up with."""
+    from . import hook
     from .mesh_hooks import final_materials
+    hook.size_textures(ctx, data)
     kind = EPrimitiveExportType(data.get("PrimitiveType"))
     if kind != EPrimitiveExportType.MESH:
         stage("%s: %s" % (data.get("Name"), kind.name.lower().replace("_", " ")))
@@ -64,7 +69,6 @@ def export_begin(ctx, data):
     overrides = data.get("OverrideMaterials") or []
     paths = {m.get("Path") for mesh in meshes for m in final_materials(mesh, overrides).values()}
     stage("%s: %s, %s" % (data.get("Name"), _plural(len(meshes), "mesh", "meshes"), _plural(len(paths), "material")))
-    from . import hook
     hook.prefetch_materials(ctx, sorted(p for p in paths if p))
 
 
@@ -122,8 +126,12 @@ class ProgressMixin:
         super().run(data)
 
     def load_blend_data(self):
+        from .bridge_import import load_library, on as bridge
         t0, groups = time.perf_counter(), len(bpy.data.node_groups)
-        super().load_blend_data()
+        if bridge(self):
+            load_library()
+        else:
+            super().load_blend_data()
         if len(bpy.data.node_groups) > groups:
             item("FP's shader library appended", t0)
 

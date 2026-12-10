@@ -23,7 +23,7 @@ KEY_PATH = "mp_path"      # game object the material translates
 KEY_SWITCHES = "mp_switches"      # the material's static switches as built, {name: on} (JSON): the panel's features
 KEY_MAPS = "mp_map_textures"      # map-wide textures found on a custom landscape, {parameter: {texture, rects}} (JSON)
 KEY_REV = "mp_rev"        # build revision that made it (older ones are rebuilt, not reused)
-BUILD_REVISION = 93  # bump when a builder change should rebuild existing materials
+BUILD_REVISION = 100  # bump when a builder change should rebuild existing materials
 KEY_REPLACES = "mp_replaces"
 KEY_FP = "mp_fp"          # function group fingerprint, for sharing groups
 KEY_VARIANT = "mp_variant"  # hash of a style's parameter values over the instance
@@ -200,7 +200,9 @@ def assemble(tr, mat, a, s):
         elif blend in TRANSLUCENT:
             mat.surface_render_method = 'BLENDED'
             _see_through_shadows(mat)
-            if shading == "MSM_Unlit":
+            if shading == "MSM_Unlit" and "SceneBehind" in a:
+                surface = _scene_behind(tr, emissive, a["Opacity"], a["SceneBehind"])
+            elif shading == "MSM_Unlit":
                 surface = _with_alpha(tr, surface, a["Opacity"])
             else:
                 link(a["Opacity"], "Alpha")
@@ -529,6 +531,20 @@ def _water(tr, mat, a, bsdf, normal, out):
         mat.use_raytrace_refraction = True
     mat[KEY_WATER] = 1
     return surface
+
+
+def _scene_behind(tr, emissive, alpha, k):
+    """Unlit translucency whose Emissive is E + k * SceneColor: the scene behind shows through at
+    1 - alpha + alpha * k, over alpha * E."""
+    tp = tr.node("ShaderNodeBsdfTransparent", "scene behind")
+    tr.link(tr.vmath('MULTIPLY_ADD', k, tr.as3(alpha), tr.as3(tr.math('SUBTRACT', tr.const(1.0), alpha)), out_w=3),
+            tp.inputs["Color"])
+    em = tr.node("ShaderNodeEmission", "unlit")
+    tr.link(tr.binop('MULTIPLY', tr.as3(emissive), tr.as3(alpha)), em.inputs["Color"])
+    add = tr.node("ShaderNodeAddShader", "over the scene")
+    tr.L.new(tp.outputs[0], add.inputs[0])
+    tr.L.new(em.outputs[0], add.inputs[1])
+    return Val(add.outputs[0], 3)
 
 
 def _with_alpha(tr, surface, alpha):
@@ -860,6 +876,7 @@ def prune_groups(names):
     Each group was built whole, so a later material's call shares it unless that call reads a dropped output
     (share_groups then keeps that call's own copy)."""
     from .bundles import in_scope, scope
+    from .stepped import keep_alive
     made = [g for g in (bpy.data.node_groups.get(n) for n in names) if g is not None]
     groups = [g for g in made if KEY_FP in g]
     roots = [g for g in made if KEY_FP not in g and bpy.data.materials.get(g.name) is not None]
@@ -872,6 +889,7 @@ def prune_groups(names):
         used = _live_outputs(owners)
         changed = False
         for g in groups:
+            keep_alive()
             if g.users == 0:
                 continue
             drop = [it for it in _outputs(g) if it.identifier not in used.get(g, set())]
@@ -1227,8 +1245,17 @@ def build_one(entry, app, objects=(), make_env=None):
     env.h[0] = tr
     # a particle's material also moves its vertices (World Position Offset: a zero-width lightning strip
     # thickened towards the camera, a mesh bent along a spline)
-    names = CARRIED + ("WorldPositionOffset",) if entry.get("particle") or entry.get("moves") or entry.get("folds") else CARRIED
+    # foliage too: the game's wind (trunk sway, branch and leaf flutter) is its World Position Offset
+    moving = entry.get("particle") or entry.get("moves") or entry.get("folds") or env.foliage
+    names = CARRIED + ("WorldPositionOffset",) if moving else CARRIED
     vals = tr.material_attributes(app.local(entry["graph"]), names)
+    st = settings(entry)
+    if st["shading"] == "MSM_Unlit" and st["blend"] in TRANSLUCENT:
+        lit = tr.emissive_per_scene(app.local(entry["graph"]))
+        if lit is not None:
+            with tr.at("Scene behind"):
+                vals["SceneBehind"] = tr.binop('SUBTRACT', tr.as3(lit), tr.as3(vals["EmissiveColor"]),
+                                               label="emissive per scene colour")
     # UE clamps emissive at 0 unless bAllowNegativeEmissiveColor is set; a negative glow
     # (a weapon's time-of-day emissive, -5 by day: Bonerattler SMG) lost its colour here, turning green into magenta
     emissive = vals.get("EmissiveColor")
@@ -1236,7 +1263,7 @@ def build_one(entry, app, objects=(), make_env=None):
             and not (emissive.const and min(_comps(emissive.s)[:3]) >= 0.0):
         with tr.at("Output"):
             vals["EmissiveColor"] = tr.vmath('MAXIMUM', tr.as3(emissive), tr.const((0.0, 0.0, 0.0), 3), out_w=3)
-    assemble(tr, mat, vals, settings(entry))
+    assemble(tr, mat, vals, st)
     _rvt_output(tr, entry, vals)
     tr.placing.place()
     recorded = twins.prepare(tr)
@@ -1368,7 +1395,9 @@ def _reachable(root):
 def _record_shape(mat, root, env, entry):
     """Mark a build as copyable by other instances of its shape: each image node with the texture parameters it came
     from, each input with its parameter and graph default."""
-    key_of = {img.name: key for key, img in env._images.items() if img is not None}
+    # a volume texture is a list of slice images
+    key_of = {img.name: key for key, imgs in env._images.items()
+              for img in (imgs if isinstance(imgs, list) else [imgs]) if img is not None}
     for t in [mat.node_tree] + _reachable(root):
         for n in t.nodes:
             if n.bl_idname != "ShaderNodeTexImage" or n.image is None:

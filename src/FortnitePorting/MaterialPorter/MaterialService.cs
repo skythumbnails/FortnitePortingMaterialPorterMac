@@ -87,6 +87,7 @@ public sealed class MaterialService
     readonly string cache;
     readonly SemaphoreSlim gate = new(1, 1);   // CUE4Parse loads one at a time
     readonly Dictionary<string, object> memo = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, JObject> mainExports = new();
 
     static readonly JsonSerializerSettings Ser = new() { ReferenceLoopHandling = ReferenceLoopHandling.Ignore };
 
@@ -94,6 +95,7 @@ public sealed class MaterialService
     {
         this.game = game;
         cache = Directory.CreateDirectory(System.IO.Path.Combine(GameContext.DataDir, "cache")).FullName;
+        FortnitePorting.Exporting.MaterialPorter.IdleTrim.Trimming += mainExports.Clear;
     }
 
     string Dir(string sub) => Directory.CreateDirectory(System.IO.Path.Combine(cache, game.BuildVersion, sub)).FullName;
@@ -194,14 +196,21 @@ public sealed class MaterialService
         finally { gate.Release(); }
     }
 
-    // A package's main export (the one named after it), as JSON.
+    // A package's main export (the one named after it), as JSON. Game packages' are kept until the export caches drop:
+    // a master's JSON loads every package it references, again for each instance of it otherwise.
     async Task<JObject> MainExportAsync(string path)
     {
         var key = ResolveKey(path, ".uasset") ?? throw new FileNotFoundException("No package for " + path);
+        var memoKey = game.BuildVersion + "|" + key;
+        if (mainExports.TryGetValue(memoKey, out var kept)) return (JObject) kept.DeepClone();
         var pkg = await game.Provider.LoadPackageAsync(key);
         var name = System.IO.Path.GetFileNameWithoutExtension(key);
         var obj = pkg.GetExports().FirstOrDefault(e => e.Name == name) ?? pkg.GetExports().First();
-        return JObject.Parse(JsonConvert.SerializeObject(obj, Ser));
+        var json = JObject.Parse(JsonConvert.SerializeObject(obj, Ser));
+        // a loose package (a UEFN project) can change under the app
+        if (!(game.Provider.Files.TryGetValue(key, out var file) && file is global::CUE4Parse.FileProvider.Objects.OsGameFile))
+            mainExports[memoKey] = (JObject) json.DeepClone();
+        return json;
     }
 
     // ------------------------------------------------------------ graphs
@@ -537,7 +546,7 @@ public sealed class MaterialService
     }
 
     /// <summary>Bumped when what a cached texture file holds changes.</summary>
-    const int TextureCacheVersion = 5;     // 3: BC1-BC3 DDS with the legacy header and their mips; 5: normal maps X in alpha
+    const int TextureCacheVersion = 6;     // 3: BC1-BC3 DDS with the legacy header and their mips; 5: normal maps X in alpha; 6: UEFN colour adjustments
 
     /// <summary>Textures made here, not in the game (LEGO colour grids, an effect's exposed curve), written to GeneratedDir.</summary>
     // /MaterialPorter/Generated/<name>.<name> is GeneratedDir/<name>.png (or .hdr, linear), named for its content;
@@ -601,7 +610,12 @@ public sealed class MaterialService
                 // an array once cached as its first slice only (a tall slice counted as several): made again
                 var sliced = tex is UTexture2DArray && rec?.Texture is { } t && tex.PlatformData?.Mips?.FirstOrDefault() is { SizeZ: > 0 } m
                              && (t.Depth != m.SizeZ || (long) t.Height * m.SizeX != (long) t.Width * m.SizeY * t.Depth);
-                if (rec?.Version == TextureCacheVersion && rec.Texture != null && File.Exists(rec.Texture.File) && rec.Texture.Width >= full && !unpacked && !sliced)
+                // 6: UEFN project textures with colour adjustments (only those were made wrong before)
+                var current = rec?.Version == TextureCacheVersion
+                              || (rec?.Version == 5 && FortnitePorting.Exporting.MaterialPorter.TextureAdjustments.Of(tex) == null);
+                // a float texture once cached as .hdr (no sign, no alpha): made again as .exr
+                var rgbe = rec?.Texture?.File?.EndsWith(".hdr") == true;
+                if (current && rec!.Texture != null && File.Exists(rec.Texture.File) && rec.Texture.Width >= full && !unpacked && !sliced && !rgbe)
                 {
                     Timing.Log($"texture {Bridge.ShortName(path)} (cached)", sw);
                     return Sampling(rec.Texture, tex);
@@ -649,9 +663,15 @@ public sealed class MaterialService
         {
             var tLoad = sw.Elapsed.TotalMilliseconds;
             var slices = 1;
-            var ct = (tex is UTexture2DArray array ? StackSlices(array, cap, out slices)
-                         : cap > 0 ? TextureDecoder.Decode(tex, cap, SharedExportOptions.Default) : tex.Decode(SharedExportOptions.Default))
-                     ?? throw new InvalidDataException("Could not decode " + path);
+            CTexture? ct;
+            if (tex is UTexture2DArray array)
+            {
+                ct = StackSlices(array, cap, out slices);
+                // some arrays don't decode from their platform data (PN_EndGame's biome grass, 44.00): their sources do
+                if (ct == null) (ct, slices) = StackSources(array, cap);
+            }
+            else ct = cap > 0 ? TextureDecoder.Decode(tex, cap, SharedExportOptions.Default) : tex.Decode(SharedExportOptions.Default);
+            if (ct == null) throw new InvalidDataException("Could not decode " + path);
             var tDecode = sw.Elapsed.TotalMilliseconds;
             if (raw && tex.IsNormalMap) NormalPacking.RedToAlpha(ct);     // Blender reads every normal map's X from alpha
             var (data, ext) = EncodeTexture(ct);
@@ -669,7 +689,7 @@ public sealed class MaterialService
             var result = Sampling(new TextureFile
             {
                 File = file, Srgb = tex.SRGB, Width = ct.Width, Height = ct.Height, Kind = kind, Depth = depth,
-                Hdr = ext == "hdr",
+                Hdr = ext is "hdr" or "exr",
             }, tex);
             await File.WriteAllTextAsync(meta, JsonConvert.SerializeObject(new CachedTexture { Version = TextureCacheVersion, Texture = result }));
             Timing.Log($"texture {Bridge.ShortName(path)} {ct.Width}x{ct.Height} {ct.PixelFormat}: load {tLoad:0} decode {tDecode - tLoad:0} encode {tEncode - tDecode:0} ({data.Length / 1024} KB)", sw);
@@ -686,6 +706,22 @@ public sealed class MaterialService
         count = slices?.Length ?? 0;
         if (slices is not { Length: > 0 } || slices.Any(s => s == null)) return null;
         return new CTexture(slices[0].Width, slices[0].Height * slices.Length, slices[0].PixelFormat, slices.SelectMany(s => s.Data).ToArray());
+    }
+
+    // The same stack from the array's SourceTextures, each decoded on its own; null unless all match in size and format.
+    static (CTexture?, int) StackSources(UTexture2DArray tex, int cap)
+    {
+        if (tex.GetOrDefault<FPackageIndex[]>("SourceTextures") is not { Length: > 0 } sources) return (null, 0);
+        var slices = new List<CTexture>();
+        foreach (var source in sources)
+        {
+            if (!source.TryLoad<UTexture2D>(out var src)) return (null, 0);
+            var s = cap > 0 ? TextureDecoder.Decode(src, cap, SharedExportOptions.Default) : src.Decode(SharedExportOptions.Default);
+            if (s == null || slices.Count > 0 && (s.Width != slices[0].Width || s.Height != slices[0].Height || s.PixelFormat != slices[0].PixelFormat))
+                return (null, 0);
+            slices.Add(s);
+        }
+        return (new CTexture(slices[0].Width, slices[0].Height * slices.Count, slices[0].PixelFormat, slices.SelectMany(s => s.Data).ToArray()), slices.Count);
     }
 
     // A record's sampler state, read from the texture each time (cached records predate some of it).
@@ -737,6 +773,7 @@ public sealed class MaterialService
             EPixelFormat.PF_B8G8R8A8 => SkiaSharp.SKColorType.Bgra8888,
             _ => SkiaSharp.SKColorType.Unknown,
         };
+        if (ExrWriter.Encode(ct) is { } exr) return (exr, "exr");
         if (type != SkiaSharp.SKColorType.Unknown && ct.Data != null && ct.Data.Length >= ct.Width * ct.Height * 4)
         {
             var info = new SkiaSharp.SKImageInfo(ct.Width, ct.Height, type, SkiaSharp.SKAlphaType.Unpremul);

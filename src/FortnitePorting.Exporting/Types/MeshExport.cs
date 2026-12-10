@@ -61,6 +61,8 @@ public partial class MeshExport : BaseExport
         var assetStyles = styles.OfType<ExportStructStyle>();
         ExportStyles(asset, assetStyles);
         ApplyWrapPick();     // MP
+        if (fileMeta is MaterialPorter.ExportMaterialOntoMeshFileMeta onto) MaterialPorter.MaterialOntoMesh.Apply(Context, Meshes, onto);     // MP
+        SizeTextures();     // MP
     }
 
     public MeshExport(string name, MeshDefinition mesh, Func<string, Stream> openCustomAssetResource, EExportType exportType, ExportDataMeta metaData) : base(name, exportType, metaData)
@@ -292,6 +294,7 @@ public partial class MeshExport : BaseExport
                     
                     var transform = prop.GetOrDefault<FTransform>("Transform");
                     var objects = Context.LevelSaveRecord(targetSaveRecord);
+                    AddPropEffects(transform, ref objects);     // MP
                     if (!GroupOffPivot(prop, transform, ref objects))     // MP
                     foreach (var mesh in objects)
                     {
@@ -309,6 +312,7 @@ public partial class MeshExport : BaseExport
             }
             case EExportType.Mesh:
             case EExportType.WeaponMod:
+            case EExportType.Build:
             {
                 if (asset is UBlueprintGeneratedClass blueprintGeneratedClass)
                 {
@@ -633,6 +637,10 @@ public partial class MeshExport : BaseExport
             else if (obj is ExportLight exportLight)
             {
                 Lights.Add(exportLight);
+            }
+            else if (obj is ExportEffect exportEffect)     // MP: a blueprint's Niagara component
+            {
+                (Effects ??= []).Add(exportEffect);
             }
         }
     }

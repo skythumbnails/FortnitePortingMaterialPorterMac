@@ -23,11 +23,16 @@ public partial class MeshExport
     [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
     public List<ExportEffect>? Effects;
 
+    // Size By Object (maps, prefabs): textures exported below Map Texture Size, and the materials that applies to
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    public Dictionary<string, int>? MPTextureSizes;
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    public List<string>? MPSizedMaterials;
+
     [Newtonsoft.Json.JsonIgnore] public Dictionary<int, int> CarPicks = [];
     [Newtonsoft.Json.JsonIgnore] public Dictionary<string, int> FacePicks = [];
 
     // private overlay exports, imported by FortnitePorting.Exporting.csproj when present
-    partial void ExportOwner(UObject asset, EExportType exportType);
 
     // wrap, effects and weapon mods picked on the asset page; also prefetches a downloaded build's files
     private void ReadPagePicks(UObject asset, ExportStyleBase[] styles)
@@ -81,12 +86,31 @@ public partial class MeshExport
         return true;
     }
 
+    private void SizeTextures()
+    {
+        if (Context.MapTextureSizes(Type, Meshes) is not { } sizes) return;
+        MPTextureSizes = sizes.Textures;
+        MPSizedMaterials = sizes.Materials;
+    }
+
     // the level's lights, decals and particle systems
     private void AddLevelExtras()
     {
         Lights.AddRange(Context.MaterialPorterLights);
         Decals = [.. Context.MaterialPorterDecals];
-        Effects = [.. Context.MaterialPorterEffects];
+        (Effects ??= []).AddRange(Context.MaterialPorterEffects);
+    }
+
+    // a prefab prop's blueprint effects, placed by the prop's transform (the rest may be grouped under an item that drops them)
+    private void AddPropEffects(FTransform transform, ref List<ExportObject> objects)
+    {
+        foreach (var effect in objects.OfType<ExportEffect>())
+        {
+            var local = new FTransform(effect.Rotation.Quaternion(), effect.Location, effect.Scale);
+            var world = local * transform;
+            (Effects ??= []).Add(effect with { Location = world.Translation, Rotation = world.Rotator(), Scale = world.Scale3D });
+        }
+        objects = objects.Where(o => o is not ExportEffect).ToList();
     }
 
     // a sprite's second material slot and its effects
@@ -111,7 +135,7 @@ public partial class MeshExport
                 Meshes.Add(Context.Effect(MaterialPorter.Unloaded.Read(asset, Context.Meta.Provider.Provider)));
                 return true;
             case EExportType.TimeOfDay:
-                ExportOwner(asset, exportType);
+                ExportTimeOfDay(asset);
                 return true;
             case EExportType.Contrail:
             {

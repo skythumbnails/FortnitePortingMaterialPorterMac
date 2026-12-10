@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CUE4Parse.UE4.Assets.Exports;
@@ -21,6 +22,7 @@ using FortnitePorting.Models.Assets.Asset;
 using FortnitePorting.Models.Assets.Base;
 using FortnitePorting.Models.Assets.Custom;
 using FortnitePorting.Models.Assets.Loading;
+using FortnitePorting.Models.Assets.Loading.Bulk;
 using SkiaSharp;
 
 namespace FortnitePorting.Services;
@@ -29,6 +31,19 @@ public partial class AssetLoaderService : ObservableObject, IService, IResettabl
 {
     [ObservableProperty] private AssetLoader? _activeLoader;
     [ObservableProperty] private ReadOnlyObservableCollection<BaseAssetItem> _activeCollection = new([]);
+
+    // (upstream's default is 10. The Mac grid had no limit through 4.3.7 - every tile on screen, about 135,
+    // loaded at once - so the Mac default stays out of the way of a screenful; the option still lowers it)
+    public const int DefaultMaxParallelIconLoads = 256;
+    private SemaphoreSlim _iconLoadSemaphore = new(DefaultMaxParallelIconLoads, DefaultMaxParallelIconLoads);
+
+    public SemaphoreSlim IconLoadSemaphore => Volatile.Read(ref _iconLoadSemaphore);
+
+    public void SetMaxParallelIconLoads(int maxParallelLoads)
+    {
+        var semaphoreCount = Math.Max(1, maxParallelLoads);
+        Interlocked.Exchange(ref _iconLoadSemaphore, new SemaphoreSlim(semaphoreCount, semaphoreCount));
+    }
     
     public List<AssetLoaderCategory> Categories { get; set; } =
     [
@@ -308,6 +323,11 @@ public partial class AssetLoaderService : ObservableObject, IService, IResettabl
 
                         return weaponModAssets.ToArray();
                     }
+                },
+                new AssetLoader(EExportType.Build)
+                {
+                    ManuallyDefinedAssetsFactory = () => BuildingAssets.All,
+                    HideRarity = true
                 },
                 new AssetLoader(EExportType.Resource)
                 {

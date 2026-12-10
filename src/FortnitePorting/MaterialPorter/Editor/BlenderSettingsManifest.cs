@@ -46,6 +46,7 @@ public static class BlenderSettingsManifest
         new("Material", "MaterialImportMethod", "Method", "The way standalone materials should be imported."),
         new("Material", "PreferFPShaders", "Prefer FP Shaders for Characters", "Outfits, back blings, pickaxes, gliders, pets, kicks and sidekicks use FP's prebuilt shaders where FP has one for a material; the others keep the exact material rebuilt from its Unreal graph."),
         new("Material", "RimLight", "Rim Light", "Keeps the rim light Fortnite's character materials add at the edges of a silhouette (their baseBrightness). Off: baseBrightness is 0 on exact materials."),
+        new("Material", "BridgeImport", "Bridge Import", "For scenes rendered in Unreal: each material is a flat preview carrying its game path and values, effect replays, cloth and the sky aren't built in Blender, and textures are exported at full size for UE. Convert to Exact Materials builds the real ones later."),
         new("Material", "SubsurfaceIntensity", "Skin Subsurface", "How much light scatters under skin, where the game's material scatters (x its amount).", 0, 1),
         new("Material", "BaseSubsurface", "Base Subsurface", "Light scattering over the whole of a cosmetic, clothes included, for a softer look. 0: only where the game scatters.", 0, 1),
         new("Material", "SubsurfaceScale", "Scatter Distance", "How far light scatters, x the game's distance (1: the game's).", 0, 10),
@@ -55,6 +56,7 @@ public static class BlenderSettingsManifest
         new("Texture", "ImageFormat", "Image Format", "The file type that textures should be exported as."),
         new("Texture", "MaxTextureSize", "Max Texture Size", "The largest textures are imported at, from their own smaller mips (no resampling)."),
         new("Texture", "MapTextureSize", "Map Texture Size", "The same for maps and prefabs: hundreds of textures fit in far less memory at 1024."),
+        new("Texture", "MapTextureSizeByObject", "Size By Object", "Textures on maps and prefabs are only as large as the objects using them need (as the game streams them), up to Map Texture Size. Off: every texture at Map Texture Size."),
         new("Texture", "TextureImportMethod", "Method", "The way textures should be imported."),
         new("Sound", "ImportSounds", "Import Sounds", "Whether or not to import sounds collected from animation notifies."),
         new("Sound", "SoundFormat", "Sound Format", "The file type that sounds should be exported as."),
@@ -103,6 +105,7 @@ public static class BlenderSettingsManifest
     private static object? Field(Row row)
     {
         if (Model.GetType().GetProperty(row.Property) is not { } property) return null;     // a setting this build doesn't have
+        if (row.Property == "BridgeImport" && !Fork.UeBridge) return null;     // with UE Bridge access only
         var type = property.PropertyType;
         var value = property.GetValue(Model);
         var kind = type == typeof(bool) ? "bool" : type.IsEnum ? "enum" : type == typeof(int) ? "int"

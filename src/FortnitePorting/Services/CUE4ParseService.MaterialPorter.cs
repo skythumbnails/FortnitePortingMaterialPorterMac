@@ -19,8 +19,16 @@ public partial class CUE4ParseService
 {
     private InstallationProfile Profile => AppSettings.Installation.CurrentProfile;
 
+    // The Files tree (4 M files: seconds of work and ~1 GB) only for a Files page already open, as after a reload;
+    // otherwise its first open or the editor's Files tab builds it (FilesService.EnsureLoadedAsync).
+    private static async Task MaterialPorterFilesAfterLoadAsync()
+    {
+        if (FilesVM.IsInitialized) await FilesVM.Initialize();
+    }
+
     // Local UEFN projects' files, added before the plugin mounts are read.
     partial void RegisterProjectFiles();
+    partial void ListProjectFilesAhead();
 
     private void OnLoadingStarted()
     {
@@ -72,8 +80,16 @@ public partial class CUE4ParseService
         ManifestCacheDirectory = CacheFolder.FullName,
         Decompressor = Compression.Decompressor,
         // cached as downloaded, every 64 KB read would inflate its whole 1 MB chunk again
-        CacheChunksAsIs = false
+        CacheChunksAsIs = false,
+        Client = TimedClient()
     };
+
+    private static System.Net.Http.HttpClient TimedClient()
+    {
+        var client = ManifestParseOptions.CreateDefaultClient();
+        client.Timeout = TimeSpan.FromSeconds(AppSettings.Developer.RequestTimeoutSeconds);
+        return client;
+    }
 
     private async Task LoadDownloadedBuildAsync()
     {

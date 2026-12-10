@@ -44,25 +44,30 @@ The app is not notarized by Apple, so macOS may warn the first time you open it.
   the Forge V4 material option.
 - Video previews use VLC.app when it is installed. The fork's updater is off (its releases are Windows builds).
 
-## fpv-4.3.6/mpv-1.13.20 Mac update
+## fpv-4.3.7/mpv-1.15.8 Mac update
 
-Includes upstream Material Porter 1.13.20, now merged with FortnitePorting 4.3.6: version numbers like
-`fpv-4.3.6/mpv-1.13.20`, no FortnitePorting account (sign-in, chat and updater off), the Face Board setting, the LEGO
-face and Tasty Rig fixes, and animation filters by gender, body type and use.
+Includes upstream Material Porter 1.14.0, 1.15.0, 1.15.7 and 1.15.8, merged with FortnitePorting 4.3.7 and its
+fixes up to the builds section: **reads Fortnite 44.00**, the Time of Day tab and Bridge Import (both for people
+with the access role on the fork's Discord), a material exported onto any mesh from the Files tab, maps that import
+without freezing Blender, Size By Object map textures, Substrate materials, wind on foliage, builds with grid
+placement in the Blender editor, and the newer face DNAs.
 
-The FortnitePorting Mac patch set is now the one from FortnitePorting Mac 4.3.7 (same CUE4Parse as upstream 4.3.7):
-native Oodle as its own loading stage, lock-free file lookups, the window chrome, audio, file drag and Forge V4.
-Icons by path, random-access archives, fast PNG and the usmap v5 reader are upstream now, so their Mac copies are gone.
+The FortnitePorting Mac patch set is now the one from FortnitePorting Mac 4.3.9 (same CUE4Parse as upstream 4.3.7 to
+4.3.9), which adds to the 4.3.7 set:
+- Asset registries are read side by side.
+- Plugin manifests are read before the `.uplugin` files they make unnecessary ("Loading Virtual Paths" no longer
+  takes 4 s on one launch and 13 s on the next).
+- The grid loads a screenful of icons at once (upstream's new limit of 10 at a time is 256 here; Settings still
+  lowers it).
 
-Mac changes in this port:
-- Items listed without being read (the Effects and Animations tabs) keep their outline in memory: the filters,
-  names and descriptions read it, and nothing re-reads a whole Niagara system. Other items are still released after
-  listing, and the LEGO filters read their saved class and name.
-- Freezing an effect on a frame and shifting its replay work on Blender 5.1 (both used a Blender 5.2-only API).
+Still in from the 1.13.20 port: items listed without being read (Effects, Animations) keep their outline in memory,
+and freezing or shifting an effect's replay works on Blender 5.1.
 
 ## Known Issues
 
 - On-Demand mode with the editor data uses about 7 GB of memory.
+- The Fortnite editor's scatter layer popup in Blender reads a Blender 5.2-only API (`NodesModifier.properties`)
+  and has no fallback for 5.1 (read in the code, not tried).
 - With FortnitePorting Mac's plugin enabled in the same Blender, this fork's panels replace its same-named ones (as
   on Windows), and quitting Blender prints a harmless unregister error from the other plugin.
 

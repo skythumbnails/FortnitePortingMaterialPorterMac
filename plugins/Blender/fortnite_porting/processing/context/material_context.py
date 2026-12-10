@@ -8,7 +8,8 @@ from ..utils import *
 from ...utils import *
 from ...logger import Log
 from ...material_porter.material_choice import ExactChoice     # MP
-from ...material_porter.material_onto import onto_selected     # MP
+from ...material_porter.material_onto import onto_selected, keep_data_only     # MP
+from ...material_porter.images import own     # MP
 from .. import forge
 
 def create_texture_node(nodes, name, image, srgb):
@@ -249,6 +250,8 @@ class MaterialImportContext:
         output_node = nodes.new(type="ShaderNodeOutputMaterial")
         output_node.location = (200, 0)
 
+        if bpy.data.node_groups.get("FPv4 Material Build") is None:     # MP: a Bridge import loads FP's shaders only now
+            ensure_blend_data()
         shader_node = nodes.new(type="ShaderNodeGroup")
         shader_node.node_tree = bpy.data.node_groups.get("FPv4 Material Build")
 
@@ -298,7 +301,7 @@ class MaterialImportContext:
                 if mappings is None or texture_name in texture_ignore_names:
                     return
 
-                node = create_texture_node(nodes, name, self.import_image(path), srgb)
+                node = create_texture_node(nodes, name, own(self.import_image(path)), srgb)     # MP: purgeable once unused
                 x, y = get_socket_pos(target_node, target_node.inputs.find(mappings.slot))
                 if mappings.closure:
                     setup_closure(node, x, y, mappings.slot, target_node, nodes, links)
@@ -490,7 +493,7 @@ class MaterialImportContext:
             def make_texture(item, name):
                 try:
                     path = item.get("Texture").get("Path")
-                    return create_texture_node(nodes, name, self.import_image(path), item.get("Texture").get("sRGB"))
+                    return create_texture_node(nodes, name, own(self.import_image(path)), item.get("Texture").get("sRGB"))     # MP
                 except Exception:
                     traceback.print_exc()
                     return None
@@ -592,6 +595,8 @@ class MaterialImportContext:
             return
         if onto_selected(self, materials):     # MP: onto the selected meshes, with the attributes the material reads
             return
+        if not is_object_import:     # MP: kept in the file with a fake user
+            return keep_data_only(self, materials)
 
         if is_object_import:
             self.collection = create_or_get_collection("Materials") if self.options.get("ImportIntoCollection") else bpy.context.scene.collection

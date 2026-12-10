@@ -197,8 +197,7 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
         if (AppSettings.Application.UseDefaultExportLoadType)
             await AssetLoading.Load(AppSettings.Application.DefaultExportLoadType);
 
-        await Files.Initialize();
-        await FilesVM.Initialize();
+        await MaterialPorterFilesAfterLoadAsync();     // MP: the Files tree is built on first need, not at every start
 
         App.TryFlushPendingUrlScheme();
     }
@@ -508,6 +507,7 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
     [LoadingStage("Submitting Keys", stage: 6, weight: 20)]
     private async Task LoadKeys()
     {
+        ListProjectFilesAhead();     // MP: the UEFN projects' folders are read while the keys mount the game
         switch (AppSettings.Installation.CurrentProfile.FortniteVersion)
         {
             case EFortniteVersion.LatestInstalled:
@@ -691,26 +691,35 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
             .Where(x => x.Key.Contains("AssetRegistry", StringComparison.OrdinalIgnoreCase))
             .ToArray();
         
-        foreach (var (path, file) in assetRegistries)
+        // Read side by side, added in file order. The game's registry and UEFN's take seconds each and
+        // nothing ties one to the other; one after the other only added their times up.
+        var loaded = await Task.WhenAll(assetRegistries.Select(registry => Task.Run<FPartialAssetData[]?>(async () =>
         {
-            if (!path.EndsWith(".bin")) continue;
-            if (path.Contains("Editor", StringComparison.OrdinalIgnoreCase)) continue;
+            var (path, file) = registry;
+            if (!path.EndsWith(".bin")) return null;
+            if (path.Contains("Editor", StringComparison.OrdinalIgnoreCase)) return null;
 
             UpdateStatus($"Loading {file.Path}");
             var assetArchive = await file.SafeCreateReaderAsync();
-            if (assetArchive is null) continue;
+            if (assetArchive is null) return null;
 
             try
             {
                 var assetRegistry = new FPartialAssetRegistryState(assetArchive);
-                AssetRegistry.AddRange(assetRegistry.PreallocatedAssetDataBuffers);
                 Log.Information("Loaded Asset Registry: {FilePath}", file.Path);
+                return assetRegistry.PreallocatedAssetDataBuffers;
             }
             catch (Exception e)
             {
                 Log.Warning("Failed to load asset registry: {FilePath}", file.Path);
                 Log.Error(e.ToString());
+                return null;
             }
+        })));
+
+        foreach (var assetDatas in loaded)
+        {
+            if (assetDatas is not null) AssetRegistry.AddRange(assetDatas);
         }
     }
 

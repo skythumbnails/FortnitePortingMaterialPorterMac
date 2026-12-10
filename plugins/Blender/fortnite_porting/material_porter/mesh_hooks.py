@@ -5,6 +5,7 @@ import time
 import bpy
 
 from . import progress
+from .bridge_import import on as bridge
 from ..logger import Log
 from ..processing.enums import EExportType, ERigType
 
@@ -16,12 +17,18 @@ def begin(ctx, selected_armature):
     ctx.mp_deferred_effects = [] if ctx.type in [EExportType.OUTFIT, EExportType.FALL_GUYS_OUTFIT] else None
 
 
+def import_mesh_file(options, path):
+    from .meshes import import_exact_colors
+    return import_exact_colors(options, path)
+
+
+def override_colors(me, colors):
+    from .meshes import override_colors as write
+    write(me, colors)
+
+
 def after_meshes(ctx):
     progress.actors_done(ctx)
-    # depth under water surfaces, read by their exact materials
-    if ctx.type in [EExportType.WORLD, EExportType.PREFAB]:
-        from .placement import after_world
-        after_world(ctx.collection.all_objects)
 
 
 def after_lights(ctx, data):
@@ -44,7 +51,8 @@ def before_merge(ctx):
             and not ctx.options.get("MergeArmatures"):
         from .build import mark_shared_bounds
         mark_shared_bounds([imported_mesh.get("Mesh") for imported_mesh in ctx.imported_meshes])
-    # cloth maps onto each part's own vertices: after the join their order is gone
+    # cloth maps onto each part's own vertices: after the join their order is gone. A Bridge import keeps the mapping
+    # too (UE simulates the cloth and splits its section by it)
     ctx.mp_cloth = _cloth_parts(ctx)
     if ctx.type in [EExportType.OUTFIT, EExportType.FALL_GUYS_OUTFIT, EExportType.LEGO_OUTFIT, EExportType.LEGO_WILDLIFE] \
             and ctx.options.get("MergeArmatures"):
@@ -257,9 +265,10 @@ def _cloth_parts(ctx):
     return out
 
 
-def _cloth(ctx):
+def _cloth(ctx, simulated=True):
     """The cloth on the final meshes (after any join): per skeleton its meshes' cloth, and the anim blueprints whose
-    part simulates it."""
+    part simulates it. simulated off (a Bridge import, UE simulates it): the mapping and the mesh's cloth id only, no
+    cache or modifier here."""
     from ..processing.context import cloth_render
     by_part = {p["part"]: p for p in getattr(ctx, "mp_cloth", None) or []}
     out, clothed = {}, set()
@@ -274,14 +283,16 @@ def _cloth(ctx):
         clothes = [c for p in held for c in p["clothes"]]
         clothed.update(p["anim"] for p in held)
         cloth_render.relink(obj, offsets)
-        cloth_render.cache(obj, len(slots["tri"]))
+        if simulated:
+            cloth_render.cache(obj, len(slots["tri"]))
         out.setdefault(skeleton, []).append({"id": cloth_render.tag(obj), "mesh": obj.name, "clothes": clothes, "slots": slots})
     return out, clothed
 
 
-def _dynamics(ctx, cloth=None, clothed=()):
+def _dynamics(ctx, cloth=None, clothed=(), bridged=False):
     """The parts' dynamic bone nodes (AnimDynamics, RigidBody and the controls after it) and cloth, kept on each
-    skeleton that has their bones for the animation bakes."""
+    skeleton that has their bones for the animation bakes. bridged (a Bridge import): kept for UE, which simulates
+    them ("bridge" in the data: no bake here when an animation comes in)."""
     from ..processing.context import dynamics_bake, dynamics_read
     metas = {}
     for m in ctx.imported_meshes:
@@ -303,7 +314,10 @@ def _dynamics(ctx, cloth=None, clothed=()):
                                          if n["kind"] == "rigid_body" else any(w in bones for w in n["program"]["writes"])
                                          if n["kind"] == "control_rig" else n["bone"] in bones)]
             if mine or cloth.get(skeleton):
-                skeleton.data[dynamics_bake.KEY] = json.dumps({"scale": scale, "nodes": mine, "cloth": cloth.get(skeleton, [])})
+                data = {"scale": scale, "nodes": mine, "cloth": cloth.get(skeleton, [])}
+                if bridged:
+                    data["bridge"] = True
+                skeleton.data[dynamics_bake.KEY] = json.dumps(data)
                 progress.item("%s: %d dynamic bones, %d cloth meshes" % (skeleton.name, len(mine), len(cloth.get(skeleton, []))), t0)
     except Exception as e:      # an odd dump costs the dynamic bones, never the import
         Log.error("[Material Porter] dynamic bones (%s: %s)" % (type(e).__name__, e))
@@ -317,12 +331,14 @@ def after_parts(ctx, rig_type, tasty):
     outlines.apply(ctx, [m.get("Mesh") for m in ctx.imported_meshes])
     settle_effects(ctx)
     _correctives(ctx)
+    # A Bridge import keeps the data UE simulates from (cloth mapping, dynamic bones) without simulating any here
+    bridged = bridge(ctx)
     try:
-        cloth = _cloth(ctx)
+        cloth = _cloth(ctx, simulated=not bridged)
     except Exception as e:      # the cloth is lost, never the dynamic bones or the import
         Log.error("[Material Porter] cloth (%s: %s)" % (type(e).__name__, e))
         cloth = ({}, set())
-    _dynamics(ctx, *cloth)
+    _dynamics(ctx, *cloth, bridged=bridged)
 
     if rig_type == tasty:
         for skeleton in {m.get("Skeleton") for m in ctx.imported_meshes if _alive(m.get("Skeleton"))}:
@@ -331,7 +347,7 @@ def after_parts(ctx, rig_type, tasty):
 
     if rig_type == ERigType.OFFICIAL and ctx.type not in RIGGED_APART:
         _official(ctx)
-    if ctx.options.get("FaceBoard", True):     # off: the face bones stay bare, to pose directly
+    if ctx.options.get("FaceBoard", True):     # off: the face bones stay bare, to pose directly; kept on a Bridge import, whose faces UE poses from it
         _metahuman(ctx)
 
     # a creature, sidekick, sprite, vehicle or LEGO figure armature gets its own rig
@@ -376,7 +392,10 @@ def finish_empty(ctx, mesh, empty_object, imported_children):
             from . import sky
         except ImportError:
             return
-        sky.finish(ctx, mesh, empty_object, imported_children)
+        if bridge(ctx):     # UE draws the sky from the stored day
+            sky.store_day(mesh, empty_object)
+        else:
+            sky.finish(ctx, mesh, empty_object, imported_children)
 
 
 def tile_placed(ctx, mesh):
@@ -386,6 +405,15 @@ def tile_placed(ctx, mesh):
     if (placed := getattr(ctx, "mp_tiles", None)) is None:
         placed = ctx.mp_tiles = {o["mp_tile"] for o in bpy.context.scene.objects if "mp_tile" in o}
     return mesh.get("Path") in placed
+
+
+def shared_mesh(name):
+    """A world's earlier copy of a mesh, to share: UEFormat names its data <name>_LOD<n>, n the LOD it read (a mesh
+    without the target LOD reads another one, which a LOD0-only lookup never found again)."""
+    for lod in range(8):
+        if (me := bpy.data.meshes.get("%s_LOD%d" % (name, lod))) is not None:
+            return me
+    return None
 
 
 def after_model(ctx, mesh, imported_object, imported_mesh):

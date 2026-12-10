@@ -28,13 +28,16 @@ public class ExportSession
 
     public async Task<ExportData> RunAsync(IEnumerable<BaseExport> exports)
     {
+        using var running = MaterialPorter.IdleTrim.Exporting();     // MP: memory is given back once exports stop
         var list = new List<BaseExport>();
+        using (MaterialPorter.ExportPerf.Stage("session: read assets (files written meanwhile)"))     // MP
         foreach (var export in exports)
         {
             list.Add(export);
             if (Meta.CancellationToken.IsCancellationRequested) break;
         }
 
+        using (MaterialPorter.ExportPerf.Stage("session: wait for file writes"))     // MP
         foreach (var export in list)
             await export.WaitForExports();
 
@@ -46,7 +49,10 @@ public class ExportSession
     }
 
     public async Task<ExportData> RunAsync(Func<IEnumerable<BaseExport>> exportFunction)
-        => await RunAsync(exportFunction());
+    {
+        using var running = MaterialPorter.IdleTrim.Exporting();     // MP: a list built eagerly reads its assets here
+        return await RunAsync(exportFunction());
+    }
 
     public BaseExport CreateExport(
         string displayName,

@@ -14,7 +14,7 @@ from collections import namedtuple
 
 import bpy
 
-from . import build, fallback, params
+from . import bridge_import, build, fallback, params
 from .app_client import AppClient, AppError
 from ..logger import Log
 from ..processing.enums import EExportType, ExportCategory
@@ -49,8 +49,27 @@ def _session(context):
 
 def prefetch_materials(context, paths):
     """Asks the app for the import's materials in the background while meshes import (progress.export_begin)."""
-    if bpy.app.version >= (5, 0, 0) and os.environ.get("MATERIAL_PORTER_PREFETCH") != "0":     # 0: off, for timing
+    # 0: off, for timing; a Bridge import asks UE instead (its previews come from FP's material data)
+    if os.environ.get("MATERIAL_PORTER_PREFETCH") == "0":
+        return
+    if bridge_import.on(context):
+        n = bridge_import.prefetch_ue(paths)
+        if n:
+            _log("UE bridge rebuilding %d materials ahead" % n)
+    elif bpy.app.version >= (5, 0, 0):
         _session(context)["app"].prefetch("material", paths)
+
+
+def size_textures(context, data):
+    """The export's texture sizes by object (texture_sizes), on this import's client."""
+    from . import texture_sizes
+    texture_sizes.begin(_session(context)["app"], data)
+
+
+def fit_textures(context, mat, path):
+    """A material built before: its images as large as this import wants them."""
+    from . import texture_sizes
+    texture_sizes.fit(_session(context)["app"], mat, path)
 
 
 def texture_cap(context):
@@ -141,7 +160,10 @@ def _material(job, entry, obj):
     if key in built:
         return built[key]
     mat = _built(*key)
-    if mat is None:
+    if mat is not None:
+        from .texture_sizes import fit
+        fit(app, mat, entry["path"])
+    else:
         shape = build.shape_key(entry)
         src = shapes.get(shape) or build.find_shape(shape)
         if src is not None:
@@ -150,6 +172,8 @@ def _material(job, entry, obj):
                 if made is not None:
                     mat = made[0]
                     shapes[shape] = src
+                    from .texture_sizes import fit
+                    fit(app, mat, entry["path"])      # the source's images it shares
             except Exception as e:
                 notes.append("%s: copy of %s failed (%s), built instead" % (entry["name"], src.name, e))
     if mat is None:
@@ -350,8 +374,46 @@ def _set_layers(entry, base, obj, layers):
                                                       json.dumps(entry["biome_follow"], sort_keys=True)))
 
 
+def _values_over(context, material_data, texture_data, override_parameters, own_textures):
+    """The values this slot sets over the material's own: FP's overlay, a rebuild's (wrap.py), the wrap's (except
+    textures in `own_textures` or set already) and Rim Light's. Returns (all of them, those under the wrap as JSON)."""
+    overlay = _overlay(texture_data, override_parameters, material_data.get("MPValues"))
+    # rebuilding a material (wrap.py): reapply the values it was built with
+    for kind, values in (material_data.get("MPOverlay") or {}).items():
+        overlay[kind] = dict(values, **(overlay.get(kind) or {}))
+    base = json.dumps(overlay, sort_keys=True) if overlay else ""
+    # wrap values go over those, except textures the material (or its style) sets itself
+    # (weapon diffuse, normals, masks, customization mask)
+    if wrap := material_data.get("MPWrap"):
+        own = set(own_textures) | set(overlay.get("textures") or {})
+        for kind, values in _overlay(None, None, wrap).items():
+            if kind == "textures":
+                values = {k: v for k, v in values.items() if k not in own}
+            overlay[kind] = dict(overlay.get(kind) or {}, **values)
+    # Rim Light off (default): zero the rim light of character materials (MF_RimV3 baseBrightness)
+    if not (getattr(context, "options", None) or {}).get("RimLight"):
+        overlay.setdefault("scalars", {})["baseBrightness"] = 0.0
+    return overlay, base
+
+
+def _bridge_preview(context, material_data, texture_data, override_parameters):
+    """A Bridge import's preview, from FP's material data alone (UE rebuilds the material): its master is FP's
+    BaseMaterialPath, the same as the app's chain gives."""
+    path = material_data.get("Path")
+    if not path:
+        return None
+    overlay, _ = _values_over(context, material_data, texture_data, override_parameters,
+                              (t.get("Name") for t in material_data.get("Textures") or []))
+    vectors = {v.get("Name"): v.get("Value") for v in material_data.get("Vectors") or []}
+    _outcome(context, "bridge preview")
+    return bridge_import.preview(material_data.get("BaseMaterialPath"), vectors, path, material_data.get("Name") or "material",
+                                 overlay, _digest("%s bridge" % json.dumps(overlay, sort_keys=True)))
+
+
 def build_exact(context, material_data, texture_data=None, override_parameters=None, obj=None):
-    """The exact Blender material for FP's material data, or None (FP's presets then)."""
+    """The exact Blender material for FP's material data, or None (FP's presets then). A Bridge import's: a preview."""
+    if bridge_import.on(context):
+        return _bridge_preview(context, material_data, texture_data, override_parameters)
     if bpy.app.version < (5, 0, 0):
         return None
     job = _session(context)
@@ -362,6 +424,8 @@ def build_exact(context, material_data, texture_data=None, override_parameters=N
     path = material_data.get("Path")
     if not path:
         return None
+    from .texture_sizes import norm
+    job["app"].sizing = norm(path) in job["app"].sized
     try:
         entry = dict(job["app"].get("material", path))
     except AppError as e:
@@ -372,23 +436,9 @@ def build_exact(context, material_data, texture_data=None, override_parameters=N
         else:
             _failed(context, material_data.get("Name"), str(e))
         return None
-    overlay = _overlay(texture_data, override_parameters, material_data.get("MPValues"))
-    # rebuilding a material (wrap.py): reapply the values it was built with
-    for kind, values in (material_data.get("MPOverlay") or {}).items():
-        overlay[kind] = dict(values, **(overlay.get(kind) or {}))
-    base = json.dumps(overlay, sort_keys=True) if overlay else ""
-    # wrap values go over those, except textures the material (or its style) sets itself
-    # (weapon diffuse, normals, masks, customization mask)
+    overlay, base = _values_over(context, material_data, texture_data, override_parameters, entry.get("textures") or {})
     wrap = material_data.get("MPWrap")
-    if wrap:
-        own = set(entry.get("textures") or {}) | set(overlay.get("textures") or {})
-        for kind, values in _overlay(None, None, wrap).items():
-            if kind == "textures":
-                values = {k: v for k, v in values.items() if k not in own}
-            overlay[kind] = dict(overlay.get(kind) or {}, **values)
-    # Rim Light off (default): zero the rim light of character materials (MF_RimV3 baseBrightness)
     if not (getattr(context, "options", None) or {}).get("RimLight"):
-        overlay.setdefault("scalars", {})["baseBrightness"] = 0.0
         # fixed, not a control: Rim V3 folds away, and Post FX with it when nothing else is on
         entry["fixed"] = {"baseBrightness": 0.0}
     if overlay:
@@ -489,6 +539,9 @@ def build_exact(context, material_data, texture_data=None, override_parameters=N
                 for name, v in values.items():
                     if name in n.inputs:
                         n.inputs[name].default_value = v
+    # what an Unreal renderer reads to rebuild it there (bridge_import)
+    mat[bridge_import.KEY_MASTER] = str(entry.get("master") or "")
+    mat[bridge_import.KEY_PARAMS] = bridge_import.params_json(overlay)
     if material_data.get("MPOutline"):
         params.add_feature(mat, "Outline")
     if rebased:

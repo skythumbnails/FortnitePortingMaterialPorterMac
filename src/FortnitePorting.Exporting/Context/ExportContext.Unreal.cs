@@ -285,12 +285,14 @@ public partial class ExportContext
         
         objects.AddRangeIfNotNull(ConstructionScript(blueprintGeneratedClass));
         objects.AddRangeIfNotNull(InheritableComponentHandler(blueprintGeneratedClass));
+        objects.AddRange(BlueprintEffects(blueprintGeneratedClass));     // MP
 
         if (blueprintGeneratedClass.ClassDefaultObject != null && blueprintGeneratedClass.ClassDefaultObject.TryLoad(out var classDefaultObject))
         {
             objects.AddRangeIfNotNull(Actor(classDefaultObject!, loadTemplate: false));
         }
-        
+        ShadowThroughProxies(objects);     // MP
+
         return objects;
     }
 

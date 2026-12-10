@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
-        <Version>4.3.6-mp.1.13.20</Version> <!-- MP: the upstream version we're merged with; Mac: the release's full version (Windows passes it with -p:Version) -->
+        <Version>4.3.7-mp.1.15.8</Version> <!-- MP: the upstream version we're merged with; Mac: the release's full version (Windows passes it with -p:Version) -->
         <OutputType>Exe</OutputType>
         <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>

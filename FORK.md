@@ -14,7 +14,9 @@ Materials
 - **Material Fixer** (same tab, also in the Shader Editor's sidebar): repairs FP materials in place
   and writes a report to the "FP Fixer Report" text (`operator/fixer/`).
 - **Prefer FP Shaders for Characters** and **Rim Light** (Blender settings > Materials).
-- **Max Texture Size** (Export Options > Blender > Texture) and textures kept compressed in GPU memory.
+- **Max Texture Size** (Export Options > Blender > Texture) and textures kept compressed in GPU memory. On maps and
+  prefabs **Size By Object** exports each texture only as large as the objects using it need, from UE's texture
+  streaming data (`MaterialPorter/TextureSizes.cs`, plugin `material_porter/texture_sizes.py`).
 
 Maps
 - **Maps through the fork's map reader**: actors, instances, landscapes, splines, water, decals,
@@ -91,7 +93,7 @@ with the check changed.
   `# MP` (Python) or `<!-- MP -->` (XAML). Larger UI additions are fork UserControls placed there.
 - `patches/CUE4Parse/`: whole files laid over the `external/CUE4Parse` submodule (which the fork
   can't push to). Both workflows copy them in after checkout. They read UE 5.6 splines and the mixed
-  5.3/5.4 layouts of Fortnite 28.00 builds, and 43.00's (UE 6.0) Mutable programs and meshes. After
+  5.3/5.4 layouts of Fortnite 28.00 builds, the 5.6 ray tracing data of 33.x (UE 5.5) meshes, and 43.00's (UE 6.0) Mutable programs and meshes. After
   updating the submodule, drop the ones upstream now handles.
 
 ## Releases

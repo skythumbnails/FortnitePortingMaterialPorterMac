@@ -3,9 +3,10 @@
 import math
 
 from .core import Attrs, CUSTOM_LAZY, TexRef, Val, LazyInputs, custom_code, custom_handler, linked
+from .studs import StudsMixin
 
 
-class CustomMixin:
+class CustomMixin(StudsMixin):
     # ------------------------------------------------------------ custom HLSL
     # Custom nodes carry HLSL; each known snippet is rebuilt here by hand (whitespace-insensitive
     # match), anything else is reported and passes its first input through.
@@ -333,6 +334,9 @@ class CustomMixin:
 
     def custom_smoothstep(self, ins, p):
         return self.smoothstep(self._in(ins, "varMin"), self._in(ins, "varMax"), self._in(ins, "varA"))
+
+    def custom_preskinned_normal(self, ins, p):
+        return self.preskinned_normal()
 
     def custom_zero(self, ins, p):
         return self.const(0.0)

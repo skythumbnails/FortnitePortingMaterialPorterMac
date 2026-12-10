@@ -18,6 +18,7 @@ using CUE4Parse.Utils;
 using FortnitePorting.CUE4Parse.Extensions;
 using FortnitePorting.Exporting.Models;
 using FortnitePorting.Shared.Extensions;
+using Serilog;
 
 namespace FortnitePorting.Exporting.Context;
 
@@ -38,31 +39,41 @@ public partial class ExportContext
     {
         return Mesh<ExportMesh>(mesh);
     }
+
+    public ExportMesh? Mesh(USkeletalMesh? mesh, bool includeDisabledMeshSections)
+    {
+        return Mesh<ExportMesh>(mesh, includeDisabledMeshSections);
+    }
     
-    public T? Mesh<T>(USkeletalMesh? mesh) where T : ExportMesh, new()
+    public T? Mesh<T>(USkeletalMesh? mesh, bool includeDisabledMeshSections = false) where T : ExportMesh, new()
     {
         if (mesh is null) return null;
         T? owned = null; UefnSkeletalMesh(mesh, ref owned); if (owned != null) return owned;     // MP
         var mpStarted = System.Diagnostics.Stopwatch.GetTimestamp();     // MP
 
+        var exportOptions = includeDisabledMeshSections
+            ? Meta.Settings.CreateExportOptions(includeDisabledMeshSections: true)
+            : FileExportOptions;
+
         try
         {
-            if (FileExportOptions.ExportMorphTargets)
+            if (exportOptions.ExportMorphTargets)
                 mesh.PopulateMorphTargetVerticesData();
 
-            using var convertedMesh = SkeletalDto(mesh);     // MP
+            using var convertedMesh = SkeletalDto(mesh, exportOptions);     // MP
             if (convertedMesh.LODs.Count <= 0) return null;
 
-            var files = CreateMeshFormat().BuildSkeletalMesh(mesh.Name, mesh.GetPathName(), FileExportOptions, convertedMesh);
             var exportPart = new T
             {
                 Name = mesh.Name,
-                Path = ExportMeshFiles(mesh, files),
+                Path = MPExportMesh(mesh, convertedMesh.LODs.Any(l => l.IsNanite),
+                    () => CreateMeshFormat().BuildSkeletalMesh(mesh.Name, mesh.GetPathName(), exportOptions, convertedMesh)),     // MP: built only when written
                 NumLods = LodCount(convertedMesh)
             };
             MPTrace.Mesh(mesh, mpStarted);     // MP
 
             AddMeshMaterials(exportPart, convertedMesh);
+            NoteUVDensities(exportPart, mesh, convertedMesh);     // MP: map texture sizes
             HideDisabledSections(exportPart, mesh, convertedMesh); // MP
             if (EffectsPick) MeshSockets(exportPart, mesh); // MP
             return exportPart;
@@ -90,16 +101,18 @@ public partial class ExportContext
             using var convertedMesh = new StaticMeshDto(mesh, FileExportOptions);
             if (convertedMesh.LODs.Count <= 0) return null;
 
-            var files = CreateMeshFormat().BuildStaticMesh(mesh.Name, mesh.GetPathName(), FileExportOptions, convertedMesh);
             var exportPart = new T
             {
                 Name = mesh.Name,
-                Path = ExportMeshFiles(mesh, files, embeddedAsset: mesh.Owner?.Name.SubstringAfterLast("/") != mesh.Name),
+                Path = MPExportMesh(mesh, convertedMesh.LODs.Any(l => l.IsNanite),
+                    () => CreateMeshFormat().BuildStaticMesh(mesh.Name, mesh.GetPathName(), FileExportOptions, convertedMesh),
+                    embeddedAsset: mesh.Owner?.Name.SubstringAfterLast("/") != mesh.Name),     // MP: built only when written
                 NumLods = LodCount(convertedMesh)
             };
             MPTrace.Mesh(mesh, mpStarted);     // MP
 
             AddMeshMaterials(exportPart, convertedMesh);
+            NoteUVDensities(exportPart, mesh, convertedMesh);     // MP: map texture sizes
             if (EffectsPick) MeshSockets(exportPart, mesh); // MP
             return exportPart;
         }
@@ -166,6 +179,7 @@ public partial class ExportContext
 
         var exportMesh = meshComponent is USplineMeshComponent splineComp ? MeshComponent(splineComp) : Mesh(mesh);
         if (exportMesh is null) return null;
+        exportMesh = MarkShadowProxy(exportMesh, meshComponent);     // MP
         
         SetMeshComponentTransforms(exportMesh, meshComponent);
 
@@ -217,16 +231,18 @@ public partial class ExportContext
             using var convertedMesh = new StaticMeshDto(mesh, FileExportOptions);
             if (convertedMesh.LODs.Count <= 0) return null;
 
-            var files = CreateMeshFormat().BuildStaticMesh(mesh.Name, mesh.GetPathName(), FileExportOptions, convertedMesh);
             var exportPart = new T
             {
                 Name = mesh.Name,
-                Path = ExportMeshFiles(mesh, files, embeddedAsset: true),
+                Path = MPExportMesh(mesh, convertedMesh.LODs.Any(l => l.IsNanite),
+                    () => CreateMeshFormat().BuildStaticMesh(mesh.Name, mesh.GetPathName(), FileExportOptions, convertedMesh),
+                    embeddedAsset: true),     // MP: built only when written
                 NumLods = LodCount(convertedMesh)
             };
             MPTrace.Mesh(mesh, mpStarted);     // MP
 
             AddMeshMaterials(exportPart, convertedMesh);
+            NoteUVDensities(exportPart, mesh, convertedMesh);     // MP: map texture sizes
             if (EffectsPick) MeshSockets(exportPart, mesh); // MP
             return exportPart;
         }
