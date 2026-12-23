@@ -71,6 +71,7 @@ public partial class MaterialPorterService
     private async Task<object?> TestRouteAsync(string route, NameValueCollection query)
     {
         if (OwnerRoutes != null && await OwnerRoutes(route, query) is { } owned) return owned;
+        if (route == "fork-shader-code") return ShaderCodeRoute.Run(Game.Provider, query);
         if (route == "fork-perf") return ExportPerf.Snapshot(query["reset"] == "1");
         if (route == "fork-restart")
         {
@@ -390,12 +391,16 @@ public partial class MaterialPorterService
         if (route == "fork-map-preview")
         {
             // The Map page on a map (name=; none: the list), its drawn preview awaited (wait= seconds, 600), rendered to path=.
+            // keep=1: the window left as it is (a quiet instance stays minimized).
             var window = AppServices.App.Lifetime.MainWindow!;
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             {
-                window.WindowState = Avalonia.Controls.WindowState.Normal;
-                window.Width = 1600;
-                window.Height = 950;
+                if (query["keep"] != "1")
+                {
+                    window.WindowState = Avalonia.Controls.WindowState.Normal;
+                    window.Width = 1600;
+                    window.Height = 950;
+                }
                 AppServices.Navigation.App.Open<Views.MapView>();
             });
             var maps = AppServices.MapVM;
@@ -580,12 +585,15 @@ public partial class MaterialPorterService
                 foreach (var pick in (query["pick"] ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split(':', 2)).Where(x => x.Length == 2))
                 {
                     var channel = info.StyleInfos.First(c => c.ChannelName == pick[0]);
-                    channel.SelectedStyleIndex = channel.StyleDatas.ToList().FindIndex(d => d.StyleName == pick[1]);
+                    // a checklist's picks: names joined by "|", * for all
+                    if (channel.IsChecklist)
+                        foreach (var row in channel.StyleDatas.Where(d => pick[1] == "*" || pick[1].Split('|').Contains(d.StyleName))) channel.SelectedItems.Add(row);
+                    else channel.SelectedStyleIndex = channel.StyleDatas.ToList().FindIndex(d => d.StyleName == pick[1]);
                 }
                 var page = info.StyleInfos.Select(c => new
                 {
-                    c.ChannelName, options = c.StyleDatas.Count, c.IsPicker, c.IsSwitch, c.SwitchNote, selected = c.SelectedStyle.StyleName,
-                    images = c.StyleDatas.Count(d => d.StyleDisplayImage is not null), first = c.StyleDatas.Take(6).Select(d => d.StyleName),
+                    c.ChannelName, options = c.StyleDatas.Count, c.IsPicker, c.IsSwitch, c.SwitchNote, selected = c.MultiSelect ? string.Join("|", c.SelectedItems.Select(d => d.StyleName)) : c.SelectedStyle.StyleName,
+                    images = c.StyleDatas.Count(d => d.StyleDisplayImage is not null), first = c.StyleDatas.Take(c.IsChecklist ? 30 : 6).Select(d => d is Models.Assets.ItemEffectStyleData e ? $"{e.StyleName} [{e.When}] {e.Tip}" : d.StyleName),
                 }).ToList();
                 if (query["export"] != "1") return JToken.FromObject(new { path = item.CreationData.Object!.GetPathName(), page });
                 var convert = typeof(ExportService).GetMethod("ConvertStyles", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
@@ -595,6 +603,13 @@ public partial class MaterialPorterService
                 var pageData = await Task.Run(() => pageSession.RunAsync(() => [pageSession.CreateExport(item.CreationData.Object!.Name, item.CreationData.Object, item.CreationData.ExportType, styles)]));
                 return new JRaw(JsonConvert.SerializeObject(new { page, pageData.Exports }));
             });
+        }
+        if (route == "fork-item-effects")
+        {
+            // an item's effects as its page lists them (path=<item definition>)
+            var item = await Game.Provider.LoadPackageObjectAsync(query["path"] ?? throw new ArgumentException("path missing"));
+            await CueIndex.Ready();
+            return JToken.FromObject(ItemEffects.Find(item).Select(f => new { f.Label, f.Role, f.Path, f.Socket, f.Thrown, f.Cascade, f.Trigger }));
         }
         if (route == "fork-weapon-mods")
         {
@@ -784,9 +799,11 @@ public partial class MaterialPorterService
                         var parts = exportType == EExportType.Backpack ? item.Object.GetOrDefault("CharacterParts", Array.Empty<UObject>()) : Effects.OutfitParts(item.Object);
                         foreach (var part in parts)
                         {
-                            if (Effects.Shown(part.GetOrDefault<global::CUE4Parse.UE4.Objects.UObject.FSoftObjectPath>(Effects.PartEffect)) is not { } system) continue;
-                            if (!owners.TryGetValue(system.GetPathName(), out var entry)) owners[system.GetPathName()] = entry = (system, []);
-                            entry.Items.Add($"{item.DisplayName} = {item.Object.GetPathName()}");
+                            foreach (var system in Effects.PartSystems(part))
+                            {
+                                if (!owners.TryGetValue(system.GetPathName(), out var entry)) owners[system.GetPathName()] = entry = (system, []);
+                                entry.Items.Add($"{item.DisplayName} = {item.Object.GetPathName()}");
+                            }
                         }
                     }
                     catch (Exception e) { Log.Warning("census: {Item}: {Error}", item.Object.Name, e.Message); }
@@ -910,6 +927,7 @@ public partial class MaterialPorterService
             // FP's export of one asset (type=Car|Outfit|...; picks for a car, face=Mouth:12,Eyes:2 for a LEGO figure)
             // as the plugin receives it.
             var type = Enum.Parse<EExportType>(query["type"] ?? "Car");
+            if (query["effects"] == "1") await CueIndex.Ready();     // an item's cue effects
             if (type == EExportType.TimeOfDay && !Fork.TimeOfDayExport)
                 throw new InvalidOperationException("Time of Day export isn't in this build");
             // listed=1: the asset as its tab lists it (an effect found by file name is listed unread)

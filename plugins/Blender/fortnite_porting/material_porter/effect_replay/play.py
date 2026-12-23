@@ -29,9 +29,10 @@ from .stand import (
     program,
     replay,
 )
-from .points import Track, bind_parameters, bindings, bound, component_light, particle_lights, points
+from .points import Track, bind_parameters, bindings, bound, component_light, emitter_track, hosts, particle_lights, points
 from .nodes import group, ribbons
 from .offset import APPLIED
+from . import controls
 
 
 def _set(modifier, tree, name, value):
@@ -50,6 +51,7 @@ def _input_driver(modifier, identifier):
     return modifier.driver_add('["%s"]' % identifier)
 
 
+AFTER = []              # callables(root) run once a play has made its pieces (an effect's owner re-applies its own setup)
 DRAW_STEP = 0.03        # m: under Cycles each renderer is drawn this much nearer than the one before
 
 
@@ -108,6 +110,20 @@ def clear(root):
                 piece.hide_render = piece.hide_viewport = bool(piece.get(effects.KEY_SKIP))
 
 
+def _emitter_mode(renderer):
+    """A renderer that draws the emitter, not its particles: one instance from the emitter's values."""
+    return "Emitter" in str(renderer.get("SourceMode") or "")
+
+
+def _shows_target(renderer):
+    """Whether a renderer's material is bound to a Niagara render target (filled by GPU simulation stages)."""
+    for b in (renderer.get("MaterialParameters") or {}).get("AttributeBindings") or []:
+        var = b.get("ResolvedNiagaraVariable") or b.get("NiagaraVariable") or {}
+        if "RenderTarget" in str(((var.get("TypeDef") or {}).get("ClassStructOrEnum") or {}).get("ObjectName") or ""):
+            return True
+    return False
+
+
 def _enabled(system, emitter, renderer):
     """Whether a renderer draws: its Renderer Enabled binding's value (a system, emitter or user bool)
     as the replay left it. A renderer bound to nothing draws."""
@@ -129,6 +145,17 @@ def _enabled(system, emitter, renderer):
 FRONT_END = {"user.bisfrontend", "user.bisfrontendpreview"}
 
 
+# the game's time of day manager sets it (0 and 1 midnight); a rain falls only at night
+TIME_OF_DAY = "npc.fortnitenpc.timeofday_0-1"
+
+
+def day_fraction():
+    """The scene's hour over 24 with an imported day, else midnight (the scripts' cooked value)."""
+    if bpy.data.texts.get("MP Time of Day") is None:
+        return 0.0
+    return float(bpy.context.scene.get("mp_tod_hour", 12.0)) % 24.0 / 24.0
+
+
 def _user(root, system):
     """Put the system's user parameters and the parameter collection values it reads (the time of day)
     on the effect's empty as properties (first made from the asset's own values), and tell the
@@ -139,6 +166,8 @@ def _user(root, system):
             # play only there (Eternal Wanderer's hair globs)
             if name.lower() in FRONT_END:
                 value = True
+            elif name.lower() == TIME_OF_DAY:
+                value = day_fraction()
             root[name] = value
     # UE's names are case-insensitive (a glider's bisFullyDeployed is the bIsFullyDeployed the game sets)
     spelled = {n.lower(): n for n in list(system.user.offsets) + list(system.shared.offsets) + list(getattr(system, "user_values", {}))}
@@ -153,6 +182,7 @@ def _user(root, system):
             name = own
         value = root[name]
         system.set_user(name, list(value) if hasattr(value, "__len__") else value)
+    controls.apply(root, system)
 
 
 # a reactive outfit's effects build up as the game raises this over a match (SypherPK's 0 to 5);
@@ -265,6 +295,10 @@ def play(root):
         for piece in node.children if emitter is not None else ():
             renderer = next((e["props"] for e in exports if e["name"] == piece.get(effects.KEY_RENDERER) and e["outer"] == emitter.export["name"]), None)
             watch.update(name for _, name, _ in bindings(renderer or {}, emitter))
+            # what its bindings read from the emitter's parameters (an emitter-mode renderer: all of it, while the emitter lives)
+            watch.update(hosts(renderer or {}, emitter))
+            if _emitter_mode(renderer or {}):
+                watch.add(emitter.name + ".ExecutionState")
     runs = []
     try:
         for i, offset in enumerate(repeats):
@@ -283,15 +317,13 @@ def play(root):
     tracks = runs[0][1] if len(runs) == 1 else _together(runs, [e.name for e in system.emitters])
     emitters = {e.name: e for e in system.emitters}
     played, most, length = [], 0, 0
-    bound_params, clear_ones = set(), []
+    bound_params, clear_ones, targets = set(), [], []
     for node in root.children:
         emitter = emitters.get(node.get(effects.KEY_EMITTER))
         if emitter is None or not tracks.get(emitter.name):
             continue
-        track = Track(emitter, tracks[emitter.name])
-        if not track.total:
-            continue
-        if track.has("Color") and float(track.get("Color", (1, 1, 1, 1))[:, 3].max()) <= 1e-4:
+        particles = Track(emitter, tracks[emitter.name], system.history)
+        if particles.total and particles.has("Color") and float(particles.get("Color", (1, 1, 1, 1))[:, 3].max()) <= 1e-4:
             clear_ones.append(emitter.name)     # drawn, but see-through all along (the game raises the alpha)
         drawn = 0
         for piece in list(node.children):
@@ -302,6 +334,14 @@ def play(root):
             if not _enabled(system, emitter, renderer):
                 # a renderer the system switches off (a variant's, e.g. System.IsGold): hide its piece
                 piece.hide_render = piece.hide_viewport = True
+                continue
+            if _shows_target(renderer):
+                # its material shows a render target the emitter's GPU stages fill (a Grid2D smoke trail): not replayed
+                piece.hide_render = piece.hide_viewport = True
+                targets.append(emitter.name)
+                continue
+            track = emitter_track(emitter, tracks[emitter.name], system.history) if _emitter_mode(renderer) else particles
+            if not track.total:
                 continue
             keep = None
             if kind == "Mesh" and track.has(bound(renderer, "MeshIndexBinding", "MeshIndex")):
@@ -393,8 +433,8 @@ def play(root):
         if drawn:
             node.location = (0.0, 0.0, 0.0)     # played where the effect is, not in the row of pieces
             played.append(emitter.name)
-            most = max(most, int(track.counts.max()))
-            length = max(length, len(track.frames))
+            most = max(most, int(particles.counts.max()) if particles.total else 1)
+            length = max(length, len(particles.frames))
     # an effect on something (a character's contrail, a pickaxe's own): hide what isn't played
     worn = rig is not None or bool(root.get(effects.KEY_ROLE))
     if played or worn:
@@ -413,6 +453,9 @@ def play(root):
                 _title(root), root[effects.KEY_ROLE])
     if bound_params:
         yield "%s: material parameters from the effect's values: %s" % (root.name, ", ".join(sorted(bound_params)[:8]))
+    if targets:
+        yield "%s: %s: shows a render target its GPU simulation stages fill, which the replay doesn't: hidden" % (
+            root.name, ", ".join(sorted(set(targets))))
     if clear_ones:
         # their colour alpha stays 0 (Salvador's flames wait on User.Dissolve Progress), so user
         # parameters at 0 are the likely switch
@@ -429,15 +472,17 @@ def play(root):
     gpu = [name for name in played if name in system.gpu]
     if gpu:
         guessed = [e.name for e in system.emitters if e.name in gpu and getattr(e, "guessed", False)]
-        yield "%s: %s: GPU emitters, approximated (their counts, curves and materials the asset's; their particles held still around them, as where they go isn't kept%s)" % (
-            root.name, ", ".join(gpu), "; %s spawned at a stand-in rate: what makes the game spawn it isn't in the replay" % ", ".join(guessed) if guessed else "")
+        why = sorted({reason for name, reason in getattr(system, "shaderless", []) if name in gpu})
+        yield "%s: %s: GPU emitters, approximated (their shader %s; their counts, curves and materials the asset's, their particles held still around them%s)" % (
+            root.name, ", ".join(gpu), "; ".join(why) or "isn't with the export",
+            "; %s spawned at a stand-in rate: what makes the game spawn it isn't in the replay" % ", ".join(guessed) if guessed else "")
     if staged:
         yield "%s: a reactive effect (the game raises its FX Stage over a match): played at stage %d, where all of it shows. "               "For an earlier stage set User.FX Stage on the effect's empty, then Replay Effect" % (root.name, staged)
     untagged = [name for name in _hidden(system, tracks, exports) if name not in played]
     if untagged:
         yield "%s: %s: no particle goes to a renderer (their visibility tag waits on something the game sets), %s" % (
             root.name, ", ".join(untagged[:6]), "hidden" if worn else "left as pieces")
-    idle = [e.name for e in system.emitters if e.name not in played and not sum(f[0].shape[1] for f in tracks.get(e.name) or [])]
+    idle = [e.name for e in system.emitters if e.name not in played and e.name not in targets and not sum(f[0].shape[1] for f in tracks.get(e.name) or [])]
     if idle:
         # user parameters the game sets that are still off here (a burst count, a switch) are the likely wait
         off = [name for name, kind, value in system.users() if name.startswith("User.") and not (value if not hasattr(value, "__len__") else any(value))]
@@ -454,3 +499,5 @@ def play(root):
     left = ["%s (%s)" % s for s in system.skipped]
     if left:
         yield "%s: %s: %s" % (root.name, "not played, their pieces hidden" if worn else "left as pieces", ", ".join(left))
+    for after in AFTER:
+        after(root)

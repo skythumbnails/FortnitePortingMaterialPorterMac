@@ -44,24 +44,24 @@ The app is not notarized by Apple, so macOS may warn the first time you open it.
   the Forge V4 material option.
 - Video previews use VLC.app when it is installed. The fork's updater is off (its releases are Windows builds).
 
-## fpv-4.3.7/mpv-1.15.8 Mac update
+## fpv-4.3.10/mpv-1.17.4 Mac update
 
-Includes upstream Material Porter 1.14.0, 1.15.0, 1.15.7 and 1.15.8, merged with FortnitePorting 4.3.7 and its
-fixes up to the builds section: **reads Fortnite 44.00**, the Time of Day tab and Bridge Import (both for people
-with the access role on the fork's Discord), a material exported onto any mesh from the Files tab, maps that import
-without freezing Blender, Size By Object map textures, Substrate materials, wind on foliage, builds with grid
-placement in the Blender editor, and the newer face DNAs.
+Includes upstream Material Porter 1.16.0 and 1.17.0 to 1.17.4, merged with FortnitePorting 4.3.10: **reads Fortnite
+44.10** (LEGO figures, Rocket Racing cars, layered materials), GPU effects replayed from the game's own shaders, Effect
+Controls, weapon and item effects, the Elimination effect, faster map lists and imports, the Winterfest lodge fixes,
+whole LEGO builds, the command palette and level filters for builds.
 
-The FortnitePorting Mac patch set is now the one from FortnitePorting Mac 4.3.9 (same CUE4Parse as upstream 4.3.7 to
-4.3.9), which adds to the 4.3.7 set:
-- Asset registries are read side by side.
-- Plugin manifests are read before the `.uplugin` files they make unnecessary ("Loading Virtual Paths" no longer
-  takes 4 s on one launch and 13 s on the next).
-- The grid loads a screenful of icons at once (upstream's new limit of 10 at a time is 256 here; Settings still
-  lowers it).
+Mac changes in this port:
+- Upstream's new in-app updater is off: the fork's releases only carry a Windows exe, and the updater would swap it in
+  place. Mac updates stay a `.dmg` from this repository. The Windows updater isn't built or embedded either.
+- The command palette also opens with Cmd+K (upstream: Ctrl+K).
+- The game's manifests come from the FortnitePorting API, as upstream's now do; the Mac still registers the cosmetic
+  content build itself.
+- The Elimination effect works its modifier inputs on Blender 5.1 (it used a Blender 5.2-only API).
 
-Still in from the 1.13.20 port: items listed without being read (Effects, Animations) keep their outline in memory,
-and freezing or shifting an effect's replay works on Blender 5.1.
+The rest is the FortnitePorting Mac patch set as in 1.15.8: registries read side by side, plugin manifests before
+`.uplugin` files, a screenful of icons at once, effects and animations with their listing outline kept in memory, and
+freezing or shifting an effect's replay on Blender 5.1.
 
 ## Known Issues
 

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text.RegularExpressions;
@@ -96,8 +98,10 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
 
     private FortniteVersionResponse? _resolvedVersion;
     
-    // Chunk CDN authority derived from Epic's manifest response (see InitializeProvider).
-    private string _chunkHostAuthority = "http://download.epicgames.com";
+    // Chunk CDN, upstream's. (Through 4.3.7 the Mac took it from Epic's launcher response; 4.3.9 gets
+    // the manifests from the FortnitePorting API, whose URLs sit on a CDN that has failed on-demand
+    // table downloads here - 501s on a game-update day - so it is not derived from them.)
+    private const string ChunkHostAuthority = "https://egdownload.fastly-edge.com";
 
     public DirectoryInfo CacheFolder => new(Path.Combine(App.ApplicationDataFolder.FullName, ".cache"));
 
@@ -117,12 +121,7 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
                 {
                     Text = "Open Installation Settings",
                     IsPrimary = true,
-                    Action = () => TaskService.Run(async () =>
-                    {
-                        AppWM.OpenSettings();
-                        await Task.Delay(250);
-                        Navigation.Settings.Open<InstallationSettingsView>();
-                    })
+                    Action = () => Navigation.CreateBuilder<InstallationSettingsView>().Open()
                 },
                 new DialogButton
                 {
@@ -346,60 +345,44 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
             RefreshOnDemandAuth();     // MP
         }
         
+        // Built here (not at provider setup) so it carries the freshly-verified Epic
+        // token — this route serves streamed cosmetic payloads (icon textures, body
+        // mesh/texture bulk data). MUST be set before RegisterFiles registers the
+        // .uondemandtoc containers, which construct their downloader from it.
+        Provider.OnDemandOptions = new IoStoreOnDemandOptions
+        {
+            ChunkHostUri = new Uri(ChunkHostAuthority + "/", UriKind.Absolute),
+            ChunkCacheDirectory = CacheFolder,
+            Authorization = new AuthenticationHeaderValue("Bearer", AppSettings.Application.EpicAuth?.Token),
+            Timeout = TimeSpan.FromSeconds(AppSettings.Developer.RequestTimeoutSeconds)
+        };
+
         switch (AppSettings.Installation.CurrentProfile.FortniteVersion)
         {
             case EFortniteVersion.LatestOnDemand:
             {
-                var manifestInfo = await Api.EpicGames.GetManifestInfoAsync();
-                if (manifestInfo is null) break;
+                var options = OnDemandManifestOptions();     // MP
 
-                // Epic is migrating chunk hosting off download.epicgames.com (mid-2026
-                // "predownload" infra); some edges of the old host serve stale or corrupt
-                // chunk data. Use the CDN host Epic's own manifest response points at,
-                // falling back to the legacy host if the response has no manifest URI.
-                var manifestUri = manifestInfo.Elements.FirstOrDefault()?.Manifests.FirstOrDefault()?.Uri;
-                if (manifestUri is not null)
-                    _chunkHostAuthority = manifestUri.GetLeftPart(UriPartial.Authority);
-                var chunkBaseUrl = manifestUri is not null
-                    ? _chunkHostAuthority + manifestUri.AbsolutePath.SubstringBeforeLast("/") + "/"
-                    : "http://download.epicgames.com/Builds/Fortnite/CloudDir/";
-                Log.Information("Chunk base URL: {Url}", chunkBaseUrl);
+                var manifests = await Api.FortnitePorting.Manifests();
+                if (manifests is null) break;
 
-                // Built here (not at provider setup) so it carries the freshly-verified Epic
-                // token AND the chunk host derived from Epic's manifest response — the legacy
-                // download.epicgames.com host is degrading region-by-region as Epic migrates
-                // CDNs, and this route serves streamed cosmetic payloads (icon textures, body
-                // mesh/texture bulk data). MUST be set before RegisterFiles registers the
-                // .uondemandtoc containers, which construct their downloader from it.
-                Provider.OnDemandOptions = new IoStoreOnDemandOptions
-                {
-                    ChunkHostUri = new Uri(_chunkHostAuthority + "/", UriKind.Absolute),
-                    ChunkCacheDirectory = CacheFolder,
-                    Authorization = new AuthenticationHeaderValue("Bearer", AppSettings.Application.EpicAuth?.Token),
-                    Timeout = TimeSpan.FromSeconds(AppSettings.Developer.RequestTimeoutSeconds)
-                };
-
-                var options = OnDemandManifestOptions(chunkBaseUrl);
-                
-                var (manifest, element) = await manifestInfo.DownloadAndParseAsync(options);
-                LiveManifest = manifest;
-                await Provider.RegisterFiles(manifest);
+                if (manifests.Live is { Url: { } liveUrl })
+                    LiveManifest = await DownloadAndRegisterManifestAsync(liveUrl, options);
+                else
+                    Log.Warning("Live manifest is unavailable");
 
                 // Fortnite 41.20+ split cosmetics into a separate "content build": the base manifest
                 // no longer carries the cosmetic paks (or Cloud/IoStoreOnDemand.ini). Instead,
                 // Cloud/cloudcontent.json points at a second FortniteContentBuilds manifest whose
                 // pak/ucas/utoc set holds the cosmetic content — icon textures included. Without
                 // registering it, every cosmetic icon falls back to the pink placeholder.
-                await RegisterContentBuildAsync(manifest);
+                if (LiveManifest is not null)
+                    await RegisterContentBuildAsync(LiveManifest);
 
-                var manifests = await Api.Dilly.Manifests();
-                if (manifests.FirstOrDefault(x => x.AppName == "Fortnite_Studio")?.DownloadUrl is { } studioDownloadUrl
-                    && await Api.DownloadFileAsync(studioDownloadUrl, CacheFolder) is { } studioManifestFile)
-                {
-                    var studioManifestBytes = await File.ReadAllBytesAsync(studioManifestFile.FullName);
-                    var studioManifest = FBuildPatchAppManifest.Deserialize(studioManifestBytes, options);
-                    await Provider.RegisterFiles(studioManifest);
-                }
+                if (manifests.Studio is { Url: { } studioUrl })
+                    await DownloadAndRegisterManifestAsync(studioUrl, options);
+                else
+                    Log.Warning("Studio manifest is unavailable");
 
                 break;
             }
@@ -408,24 +391,44 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
                 break;
             default:
             {
-                // Built here (not at provider setup) so it carries the freshly-verified Epic
-                // token AND the chunk host derived from Epic's manifest response — the legacy
-                // download.epicgames.com host is degrading region-by-region as Epic migrates
-                // CDNs, and this route serves streamed cosmetic payloads (icon textures, body
-                // mesh/texture bulk data). MUST be set before RegisterFiles registers the
-                // .uondemandtoc containers, which construct their downloader from it.
-                Provider.OnDemandOptions = new IoStoreOnDemandOptions
-                {
-                    ChunkHostUri = new Uri(_chunkHostAuthority + "/", UriKind.Absolute),
-                    ChunkCacheDirectory = CacheFolder,
-                    Authorization = new AuthenticationHeaderValue("Bearer", AppSettings.Application.EpicAuth?.Token),
-                    Timeout = TimeSpan.FromSeconds(AppSettings.Developer.RequestTimeoutSeconds)
-                };
-
                 await Provider.InitializeAsync();
                 break;
             }
         }
+    }
+
+    private async Task<FBuildPatchAppManifest?> DownloadAndRegisterManifestAsync(string url, ManifestParseOptions options)
+    {
+        var destination = Path.Combine(CacheFolder.FullName, url.SubstringBefore('?').SubstringAfterLast('/'));
+
+        var manifestFile = new FileInfo(destination);
+        if (manifestFile is { Exists: true, Length: > 0 })
+            manifestFile.LastWriteTime = DateTime.Now;
+        else if (await Api.DownloadFileAsync(url, destination) is null)
+            return null;
+
+        var manifest = FBuildPatchAppManifest.Deserialize(await File.ReadAllBytesAsync(destination), options);
+        await Provider.RegisterFiles(manifest);
+        return manifest;
+    }
+
+    private static HttpClient CreateManifestClient()
+    {
+        return new HttpClient(new SocketsHttpHandler
+        {
+            UseCookies = false,
+            UseProxy = false,
+            AutomaticDecompression = DecompressionMethods.None,
+            MaxConnectionsPerServer = 256,
+            EnableMultipleHttp2Connections = true,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2)
+        })
+        {
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            Timeout = TimeSpan.FromSeconds(AppSettings.Developer.RequestTimeoutSeconds)
+        };
     }
 
     private async Task RegisterContentBuildAsync(FBuildPatchAppManifest manifest)
@@ -444,7 +447,7 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
             Log.Information("Content build manifest: {Path}", contentManifestPath);
 
             // Content-build chunks live under the content CloudDir, not the base one.
-            var contentOptions = OnDemandManifestOptions(_chunkHostAuthority + "/" + contentManifestPath.SubstringBeforeLast("/") + "/");
+            var contentOptions = OnDemandManifestOptions(ChunkHostAuthority + "/" + contentManifestPath.SubstringBeforeLast("/") + "/");
 
             var contentManifestFile = new FileInfo(Path.Combine(CacheFolder.FullName, contentManifestPath.SubstringAfterLast("/")));
             if (!contentManifestFile.Exists || contentManifestFile.Length == 0)
@@ -453,7 +456,7 @@ public partial class CUE4ParseService : ObservableObject, IService, IResettable
                 contentManifestFile.Refresh();
                 if (!contentManifestFile.Exists || contentManifestFile.Length == 0)
                 {
-                    await Api.DownloadFileAsync($"{_chunkHostAuthority}/{contentManifestPath}", contentManifestFile.FullName);
+                    await Api.DownloadFileAsync($"{ChunkHostAuthority}/{contentManifestPath}", contentManifestFile.FullName);
                     contentManifestFile.Refresh();
                 }
             }

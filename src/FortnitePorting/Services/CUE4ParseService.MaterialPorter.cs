@@ -70,7 +70,7 @@ public partial class CUE4ParseService
             onDemand.Authorization = new AuthenticationHeaderValue("Bearer", AppSettings.Application.EpicAuth?.Token);
     }
 
-    // macOS port: Latest On-Demand passes the chunk base Epic's manifest response names (and the content build its own)
+    // macOS port: the content build passes its own chunk base (see RegisterContentBuildAsync)
     private ManifestParseOptions OnDemandManifestOptions(string? chunkBaseUrl = null) => new()
     {
         ChunkBaseUrl = chunkBaseUrl ?? "https://egdownload.fastly-edge.com/Builds/Fortnite/CloudDir/",
@@ -81,7 +81,7 @@ public partial class CUE4ParseService
         Decompressor = Compression.Decompressor,
         // cached as downloaded, every 64 KB read would inflate its whole 1 MB chunk again
         CacheChunksAsIs = false,
-        Client = TimedClient()
+        Client = CreateManifestClient()
     };
 
     private static System.Net.Http.HttpClient TimedClient()

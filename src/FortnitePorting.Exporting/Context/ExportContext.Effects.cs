@@ -21,13 +21,16 @@ namespace FortnitePorting.Exporting.Context;
 /// <summary>
 /// Niagara systems as nodes: each enabled emitter becomes an empty holding what its renderers draw
 /// (meshes with materials; sprite/ribbon materials on a plane the plugin makes). Renderer material
-/// parameters ride on the material (MPValues). CPU emitters keep their compiled scripts for the
-/// plugin to run (Effects.Program); GPU emitters only keep the pieces they draw.
+/// parameters ride on the material (MPValues). Emitters keep their compiled scripts (CPU) or shaders
+/// (GPU) for the plugin to run (Effects.Program).
 /// </summary>
 public partial class ExportContext
 {
     /// <summary>Whether the item's export takes its own effects along (the Effects pick).</summary>
     public bool EffectsPick;
+
+    /// <summary>A weapon's picked effects by system path or row label (a sibling style's own system); null takes them all.</summary>
+    public HashSet<string>? EffectsOnly;
 
     /// <summary>Picked styles' effect changes by system path: swapped systems (VariantParticles) and user parameters (VariantParticleParams).</summary>
     public readonly Dictionary<string, FSoftObjectPath> EffectSwaps = new(StringComparer.OrdinalIgnoreCase);
@@ -167,9 +170,9 @@ public partial class ExportContext
     {
         try
         {
-            if (Effects.Shown(Swapped(part.GetOrDefault<FSoftObjectPath>(Effects.PartEffect))) is not { } system) return;
-            var socket = part.GetOrDefault<FName>(Effects.PartSocket);
-            OwnEffect(mesh, system, "idle", Effects.Named(socket) ? socket.Text : null);
+            foreach (var (path, socket) in Effects.PartIdle(part))
+                if (Effects.Shown(Swapped(path)) is { } system)
+                    OwnEffect(mesh, system, "idle", Effects.Named(socket) ? socket.Text : null);
         }
         catch (Exception e)
         {
@@ -209,20 +212,22 @@ public partial class ExportContext
         }
     }
 
-    /// <summary>A weapon actor's Niagara components on their sockets: "idle" if autoplay, else "event" (unplayed, for Replay Effect).</summary>
-    public void WeaponEffects(UObject actorClass, ExportMesh mesh)
+    /// <summary>
+    /// A weapon or thrown item's effects (ItemEffects.Find) on their sockets, those picked on its page (all without a pick list).
+    /// A projectile's effects go on the item's mesh too: a grenade's projectile is the grenade.
+    /// </summary>
+    public void WeaponEffects(UObject weaponDefinition, ExportMesh mesh)
     {
-        foreach (var (component, socket, auto) in Effects.WeaponComponents(actorClass))
+        foreach (var effect in ItemEffects.Find(weaponDefinition))
         {
+            if (effect.Cascade || EffectsOnly is not null && !EffectsOnly.Contains(effect.Path) && !EffectsOnly.Contains(effect.Label)) continue;
             try
             {
-                var place = new FTransform(component.GetOrDefault("RelativeRotation", FRotator.ZeroRotator).Quaternion(),
-                    component.GetOrDefault("RelativeLocation", FVector.ZeroVector), component.GetOrDefault("RelativeScale3D", FVector.OneVector));
-                OwnEffect(mesh, component.GetOrDefault<UObject?>("Asset"), auto ? "idle" : "event", socket, place);
+                OwnEffect(mesh, effect.System, effect.Role, effect.Socket, effect.Place);
             }
             catch (Exception e)
             {
-                Serilog.Log.Warning("[Material Porter] {Weapon}: its {Component} wasn't read ({Error})", actorClass.Name, component.Name, e.Message);
+                Serilog.Log.Warning("[Material Porter] {Weapon}: its {Effect} effect wasn't read ({Error})", weaponDefinition.Name, effect.Label, e.Message);
             }
         }
     }
@@ -320,7 +325,7 @@ public partial class ExportContext
     {
         var emitters = Effects.Emitters(system);
         var root = new MaterialPorterMesh { Name = system.Name, IsEmpty = true };
-        if (emitters.Any(e => e.Sim != "GPU"))
+        if (emitters.Count > 0)
         {
             try
             {

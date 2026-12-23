@@ -2,7 +2,6 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Reactive;
 using System.Reactive.Linq;
@@ -52,7 +51,7 @@ public partial class AssetLoader : ObservableObject
     public readonly ConcurrentBag<BaseAssetItem> AssetBag = [];
     public readonly ReadOnlyObservableCollection<BaseAssetItem> Filtered;
     public SourceCache<BaseAssetItem, Guid> Source = new(asset => asset.Id);
-    public readonly ConcurrentBag<string> FilteredAssetBag = [];
+    public readonly ConcurrentDictionary<string, byte> FilteredAssetBag = [];
     public readonly ConcurrentDictionary<string, ConcurrentBag<string>> StyleDictionary = [];
 
     private List<FPartialAssetData> AssetDatas;
@@ -86,7 +85,12 @@ public partial class AssetLoader : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseIcon))] private bool _isPaused = false;
     public MaterialIconKind PauseIcon => IsPaused ? MaterialIconKind.Play : MaterialIconKind.Pause;
     
-    [ObservableProperty] private ObservableCollection<BaseAssetInfo> _selectedAssetInfos = [];
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ExportIconsButtonLabel))]
+    private ObservableCollection<BaseAssetInfo> _selectedAssetInfos = [];
+
+    public string ExportIconsButtonLabel => SelectedAssetInfos.Count > 0
+        ? $"Export {SelectedAssetInfos.Count} Icons"
+        : "Export All Icons";
     
     [ObservableProperty, NotifyPropertyChangedFor(nameof(LoadingPercentageText))] private int _loadedAssets;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(LoadingPercentageText))] private int _totalAssets = int.MaxValue;
@@ -114,7 +118,7 @@ public partial class AssetLoader : ObservableObject
     [ObservableProperty] private ObservableCollection<FilterItem> _activeFilters = [];
     public List<FilterCategory> FilterCategories { get; } =
     [
-        new("APPLICATION")
+        new("Application")
         {
             Filters = 
             [
@@ -122,7 +126,7 @@ public partial class AssetLoader : ObservableObject
                 new FilterItem("Hidden Items", asset => asset.CreationData.IsHidden)
             ]
         },
-        new("COSMETIC")
+        new("Cosmetic")
         {
             Filters = 
             [
@@ -143,7 +147,7 @@ public partial class AssetLoader : ObservableObject
                 EExportType.LoadingScreen
             ]
         },
-        new("EMOTE")
+        new("Emote")
         {
             Filters = 
             [
@@ -155,7 +159,7 @@ public partial class AssetLoader : ObservableObject
                 EExportType.Emote
             ]
         },
-        new("GAME")
+        new("Game")
         {
             Filters = 
             [
@@ -177,7 +181,7 @@ public partial class AssetLoader : ObservableObject
                 EExportType.Trap
             ]
         },
-        new("CREATIVE")
+        new("Creative")
         {
             Filters = 
             [
@@ -190,7 +194,7 @@ public partial class AssetLoader : ObservableObject
                EExportType.Prefab
             ]
         },
-        new("ITEM")
+        new("Item")
         {
             Filters = 
             [
@@ -203,6 +207,19 @@ public partial class AssetLoader : ObservableObject
             AllowedTypes = 
             [
                 EExportType.Item
+            ]
+        },
+        new("Builds")
+        {
+            Filters = 
+            [
+                new FilterItem("Level 1", asset => asset.CreationData.DisplayName.Contains("L1")),
+                new FilterItem("Level 2", asset => asset.CreationData.DisplayName.Contains("L2")),
+                new FilterItem("Level 3", asset => asset.CreationData.DisplayName.Contains("L3"))
+            ],
+            AllowedTypes = 
+            [
+                EExportType.Build
             ]
         }
     ];
@@ -269,7 +286,11 @@ public partial class AssetLoader : ObservableObject
 
         // (half the cores, 2 to 6: a tab read 2 at a time while the file lookups all queued on one lock; with that
         // gone, 4 listed 3,510 outfits in 5 s where 2 took 7.5 and 8 was no faster on a 10-core M-series)
-        await Parallel.ForEachAsync(AssetDatas, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 6) },
+        var maxParallelLoads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
+        var progressUpdateInterval = Math.Max(1, TotalAssets / 500);
+        var parallelLoaded = 0;
+
+        await Parallel.ForEachAsync(AssetDatas, new ParallelOptions { MaxDegreeOfParallelism = maxParallelLoads },
             async (asset, ct) =>
             {
                 if (token.IsCancellationRequested) return;
@@ -283,9 +304,12 @@ public partial class AssetLoader : ObservableObject
                     Log.Error("{0}", e);
                 }
 
-                LoadedAssets++;
+                var loadedCount = Interlocked.Increment(ref parallelLoaded);
+                if (loadedCount % progressUpdateInterval == 0)
+                    LoadedAssets = loadedCount;
             });
 
+        LoadedAssets = parallelLoaded;
         await LoadUnregistered(unregistered, token);
 
         foreach (var manualAsset in manuallyDefinedAssets)

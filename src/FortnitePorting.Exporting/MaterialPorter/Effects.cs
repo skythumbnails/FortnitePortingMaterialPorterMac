@@ -10,6 +10,7 @@ using CUE4Parse.UE4.Objects.Core.Math;
 using CUE4Parse.UE4.Objects.Core.Misc;
 using CUE4Parse.UE4.Objects.Engine.VectorField;
 using CUE4Parse.UE4.Objects.UObject;
+using CUE4Parse.UE4.Objects.GameplayTags;
 using CUE4Parse.Utils;
 using FortnitePorting.CUE4Parse.Extensions;
 using CUE4Parse.UE4.Objects.Engine;
@@ -65,6 +66,29 @@ public static class Effects
     public const string PartEffect = "IdleEffectNiagara", PartSocket = "IdleFXSocketName";
 
     /// <summary>
+    /// A character part's idle effects with their sockets: IdleEffectNiagara, or since 44.10 the CosmeticPart.VFX.Idle entries of
+    /// CosmeticPartDataList's EffectParameters.
+    /// </summary>
+    public static List<(FSoftObjectPath System, FName Socket)> PartIdle(UObject part)
+    {
+        var own = part.GetOrDefault<FSoftObjectPath>(PartEffect);
+        if (Named(own.AssetPathName)) return [(own, part.GetOrDefault<FName>(PartSocket))];
+        var found = new List<(FSoftObjectPath, FName)>();
+        foreach (var data in part.GetOrDefault("CosmeticPartDataList", Array.Empty<FInstancedStruct>()))
+            foreach (var effect in data.NonConstStruct?.GetOrDefault("EffectParameters", Array.Empty<FStructFallback>()) ?? [])
+            {
+                if (!effect.GetOrDefault<FGameplayTag>("Tag").TagName.Text.EndsWith(".VFX.Idle", StringComparison.OrdinalIgnoreCase)) continue;
+                var system = effect.GetOrDefault<FSoftObjectPath>("Effect");
+                if (!Named(system.AssetPathName)) continue;
+                found.Add((system, effect.GetOrDefault<FStructFallback?>("AttachmentParams")?.GetOrDefault<FName>("SocketName") ?? default));
+            }
+        return found;
+    }
+
+    /// <summary>The systems of PartIdle that are shown.</summary>
+    public static IEnumerable<UObject> PartSystems(UObject part) => PartIdle(part).Select(e => Shown(e.System)).OfType<UObject>();
+
+    /// <summary>
     /// The Niagara systems the Effects tab lists: the asset registry's (nearly all islands') and the game's own found by file name
     /// (NS_...), which the cooked registry mostly omits. (package path as mounted, object name), each package once. Editor data
     /// (.o.uasset) and the engine's templates and examples (/Niagara/, not cooked to play) are left out.
@@ -99,11 +123,11 @@ public static class Effects
 
     /// <summary>
     /// A system as its package's export map tells it, without reading it: the class of the object of its name, its emitters, how many
-    /// run on the GPU (a GPUComputeScript: not replayed) and what its renderers draw.
+    /// run on the GPU (a GPUComputeScript) and what its renderers draw.
     /// </summary>
     public sealed record Outline(string? Class, int Emitters, int Gpu, string[] Draws) : Unloaded.IOutline
     {
-        public bool Plays => Emitters > Gpu;
+        public bool Plays => Emitters > 0;
 
         public string Describe(string folder)
         {
@@ -157,11 +181,11 @@ public static class Effects
         }
     }
 
-    /// <summary>Whether any of a system's emitters is replayed (not all on the GPU), for the tab's filter.</summary>
+    /// <summary>Whether a system has emitters to replay (GPU ones from their shaders), for the tab's filter.</summary>
     public static bool Plays(UObject system)
     {
         if (Unloaded.Detail(system) is Outline outline) return outline.Plays;
-        return _plays.GetValue(system, s => new StrongBox<bool>(Emitters(s).Any(e => e.Sim != "GPU"))).Value;
+        return _plays.GetValue(system, s => new StrongBox<bool>(Emitters(s).Count > 0)).Value;
     }
 
     private static readonly ConditionalWeakTable<UObject, StrongBox<bool>> _plays = new();
@@ -202,8 +226,8 @@ public static class Effects
                                 .Select(s => Shown(s.GetOrDefault<FSoftObjectPath>("OverrideParticleSystem"))).OfType<UObject>().Select(system => (style, system, index == 0)));
                             // a style's own parts (Blackheart's later stages: a body whose part has the aura)
                             foreach (var path in option.GetOrDefault("VariantParts", Array.Empty<FSoftObjectPath>()))
-                                if (path.TryLoad(out UObject? part) && Shown(part.GetOrDefault<FSoftObjectPath>(PartEffect)) is { } system)
-                                    systems.Add((style, system, index == 0));
+                                if (path.TryLoad(out UObject? part))
+                                    systems.AddRange(PartSystems(part).Select(system => (style, system, index == 0)));
                         }
         }
         catch (Exception e)
@@ -245,30 +269,6 @@ public static class Effects
         return trails;
     }
 
-    /// <summary>
-    /// A weapon actor class's Niagara components, its own and its parents': (component, socket on the weapon, whether it plays by
-    /// itself rather than on a game event).
-    /// </summary>
-    public static List<(UObject Component, string? Socket, bool Auto)> WeaponComponents(UObject? actorClass)
-    {
-        var found = new List<(UObject, string?, bool)>();
-        for (var guard = 0; actorClass is UBlueprintGeneratedClass && guard < 6; guard++)
-        {
-            var exports = actorClass.Owner?.GetExports().ToList() ?? [];
-            foreach (var component in exports.Where(e => e.ExportType == "NiagaraComponent"))
-            {
-                if (!Named(component.GetOrDefault<FPackageIndex?>("Asset")?.Name is { } asset ? new FName(asset) : default)) continue;
-                if (found.Any(f => f.Item1.Name == component.Name)) continue;
-                // the construction script node that owns the component says what it is attached to
-                var node = exports.FirstOrDefault(e => e.ExportType == "SCS_Node" && e.GetOrDefault<FPackageIndex?>("ComponentTemplate")?.Name == component.Name);
-                var socket = node?.GetOrDefault<FName>("AttachToName") ?? default;
-                found.Add((component, Named(socket) ? socket.Text : null, component.GetOrDefault("bAutoActivate", true)));
-            }
-            actorClass = (actorClass as UBlueprintGeneratedClass)?.SuperStruct?.Load<UObject>();
-        }
-        return found;
-    }
-
     /// <summary>A sprite definition's DataList entry for its own effect (beside its SkeletalMesh and Material).</summary>
     public const string SpriteEffect = "NiagaraSystem";
 
@@ -286,16 +286,16 @@ public static class Effects
             case EExportType.Pickaxe:
                 return item.GetOrDefault<UObject?>("WeaponDefinition") is { } weapon ? PickaxeEffectNames(weapon) : [];
             case EExportType.Backpack or EExportType.Outfit:
-                return BaseParts(item, type).Any(p => Shown(p.GetOrDefault<FSoftObjectPath>(PartEffect)) is not null) || StyleSystems(item).Count > 0 ? ["idle"] : [];
+                return BaseParts(item, type).Any(p => PartSystems(p).Any()) || StyleSystems(item).Count > 0 ? ["idle"] : [];
             case EExportType.Glider:
                 return GliderTrails(item).Any(t => Shown(t.System) is not null) ? ["trail"] : [];
             case EExportType.Sprite:
                 return Shown(item.GetDataListItem<FSoftObjectPath>(SpriteEffect)) is not null ? ["idle"] : [];
             case EExportType.Item:
-                var components = WeaponComponents(item.GetOrDefault<UObject?>("WeaponActorClass") ?? item.GetDataListItem<UObject?>("WeaponActorClass"));
+                var found = ItemEffects.Find(item);
                 var names = new List<string>();
-                if (components.Any(c => c.Auto)) names.Add("idle");
-                if (components.Any(c => !c.Auto)) names.Add("event effects");
+                if (found.Any(c => c.Role == "idle")) names.Add("idle");
+                if (found.Any(c => c.Role != "idle")) names.Add("event effects");
                 return names;
             default:
                 return [];
@@ -311,11 +311,10 @@ public static class Effects
                 PickaxeEffects.Select(e => Shown(weapon.GetDataListItem<FSoftObjectPath>(e.Property)))
                     .Concat(PickaxeImpacts(weapon).Select(i => Shown(i.System))),
             EExportType.Backpack or EExportType.Outfit =>
-                BaseParts(item, type).Select(p => Shown(p.GetOrDefault<FSoftObjectPath>(PartEffect))).Concat(StyleSystems(item).Select(s => s.System)),
+                BaseParts(item, type).SelectMany(PartSystems).Concat<UObject?>(StyleSystems(item).Select(s => s.System)),
             EExportType.Glider => GliderTrails(item).Select(t => Shown(t.System)),
             EExportType.Sprite => [Shown(item.GetDataListItem<FSoftObjectPath>(SpriteEffect))],
-            EExportType.Item => WeaponComponents(item.GetOrDefault<UObject?>("WeaponActorClass") ?? item.GetDataListItem<UObject?>("WeaponActorClass"))
-                .Select(c => c.Component.GetOrDefault<UObject?>("Asset")),
+            EExportType.Item => ItemEffects.Find(item).Select(f => f.System),
             _ => []
         };
         return systems.OfType<UObject>().DistinctBy(s => s.GetPathName()).ToList();
@@ -325,22 +324,24 @@ public static class Effects
     public static string? StyleOnlyNote(UObject item, EExportType type)
     {
         if (type is not (EExportType.Backpack or EExportType.Outfit)) return null;
-        if (BaseParts(item, type).Any(p => Shown(p.GetOrDefault<FSoftObjectPath>(PartEffect)) is not null)) return null;
+        if (BaseParts(item, type).Any(p => PartSystems(p).Any())) return null;
         var found = StyleSystems(item);
         if (found.Any(s => s.First)) return null;
         var styles = found.Select(s => s.Style).Where(s => s.Length > 0).Distinct().ToList();
         return styles.Count == 0 ? null : $"Only with the {string.Join(", ", styles)} style{(styles.Count == 1 ? "" : "s")}.";
     }
 
-    /// <summary>What the export can't replay: GPU emitters have no script, so their particles come out still (niagara_gpu).</summary>
+    /// <summary>
+    /// What the replay of GPU emitters leaves out: their compiled shaders run (niagara_gpu), except those reading the scene,
+    /// the view or a mesh, which come out still (niagara_gpu_standin).
+    /// </summary>
     public static string? GpuNote(List<UObject> systems)
     {
         var emitters = systems.SelectMany(Emitters).ToList();
         var gpu = emitters.Count(e => e.Sim == "GPU");
         if (gpu == 0) return null;
-        return gpu == emitters.Count
-            ? "GPU-driven: particles come out still, without motion."
-            : $"{gpu} of {emitters.Count} emitters GPU-driven: those come out still.";
+        return (gpu == emitters.Count ? "GPU-driven" : $"{gpu} of {emitters.Count} emitters GPU-driven")
+               + ": replayed from the game's shaders; those that read the scene or a mesh come out still.";
     }
 
     /// <summary>Whether a name is set and isn't None.</summary>
@@ -396,9 +397,9 @@ public static class Effects
         var curve = system.Owner!.GetExports().FirstOrDefault(e => e.Name == inner[^1] && (inner.Length < 2 || e.Outer?.Name.Text == inner[^2]));
         if (curve is null || !curve.GetOrDefault("bExposeCurve", false)
             || curve.GetOrDefault<global::CUE4Parse.UE4.Assets.Exports.Texture.UTexture?>("ExposedTexture") is not { } texture
-            || global::CUE4Parse_Conversion.Textures.TextureDecoder.Decode(texture, global::FortnitePorting.Shared.Options.SharedExportOptions.Default) is not { } decoded)
+            || global::CUE4Parse_Conversion.Textures.TextureDecoder.Decode(texture, global::FortnitePorting.CUE4Parse.Options.SharedExportOptions.Default) is not { } decoded)
             return null;
-        var data = global::CUE4Parse_Conversion.Textures.TextureEncoder.Encode(decoded, global::FortnitePorting.Shared.Options.SharedExportOptions.Default, out var ext);
+        var data = global::CUE4Parse_Conversion.Textures.TextureEncoder.Encode(decoded, global::FortnitePorting.CUE4Parse.Options.SharedExportOptions.Default, out var ext);
         // linear: the curve's own values (HDR where they exceed 1)
         var name = "Curve_" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(data))[..12] + "_Lin";
         var file = System.IO.Path.Combine(dir, name + "." + ext.Trim('.').ToLowerInvariant());
@@ -448,7 +449,10 @@ public static class Effects
                 .Select(l => new JObject { ["node"] = names[l!.PinId].Node, ["pin"] = names[l.PinId].Pin })),
         }));
 
-    // compiled data only the engine's own VM and the editor read
+    /// <summary>A GPU script's compiled compute shader and bindings (the app's NiagaraGpu.Program), set at start.</summary>
+    public static Func<UObject, JObject?>? GpuShader;
+
+    // compiled data only the engine's own VM and the editor read (a GPU script keeps it: its shader's data interfaces and stages)
     private static readonly HashSet<string> Unread =
         ["ExperimentalContextData", "StatScopes", "CompileTags", "ShaderScriptParametersMetadata", "SimulationStageMetaData"];
 
@@ -467,7 +471,14 @@ public static class Effects
             foreach (var p in export.Properties)
                 if (p.Tag?.GenericValue is { } value && !props.ContainsKey(p.Name.Text))
                     props[p.Name.Text] = JToken.FromObject(value, serializer);
-            Prune(props);
+            var gpu = export.ExportType == "NiagaraScript" && props["Usage"]?.ToString().Contains("GPUComputeScript") == true;
+            if (!gpu) Prune(props);
+            else if (GpuShader?.Invoke(export) is { } shader) props["MPGpu"] = shader;
+            // a GPU emitter's particle layout (the CPU replay reads its scripts' own): the system's per-emitter compiled data sets
+            if (export is global::CUE4Parse.UE4.Objects.Niagara.UNiagaraSystem { NiagaraEmitterCompiledDataStructs: { Count: > 0 } compiled }
+                && Emitters(export).Any(e => e.Sim == "GPU"))
+                props["MPEmitterDataSets"] = new JArray(compiled.Select(c => c.TryGetValue(out FStructFallback data, "DataSetCompiledData")
+                    ? JToken.FromObject(data, serializer) : JValue.CreateNull()));
             if (export.ExportType == "NiagaraMeshRendererProperties" && MeshBounds(export) is { } bounds) props["MPBounds"] = bounds;
             var entry = new JObject { ["name"] = export.Name, ["type"] = export.ExportType, ["outer"] = export.Outer?.Name.Text, ["props"] = props };
             if (export is UEdGraphNode node)

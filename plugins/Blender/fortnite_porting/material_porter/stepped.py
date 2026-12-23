@@ -12,10 +12,13 @@ import bpy
 
 from ..logger import Log
 
-TICK = 0.2              # seconds of import per timer tick; then Blender redraws (a map's view costs a redraw each)
+TICK = 0.2              # seconds of import per timer tick at least; then Blender redraws (a map's view costs a redraw each)
+WORK_PER_GAP = 3.0      # and at least this many times the last gap between ticks: Blender's cycle between them (redraw,
+TICK_MAX = 3.0          # depsgraph, add-on handlers) grows with the scene, 0.7 s at 9500 actors, 300 ticks of it on a map
 KEEP_ALIVE = 1.0        # seconds between Windows message peeks inside a long step
 
-_job = {"steps": None, "cancel": False, "text": "", "shading": [], "t": 0.0}
+_job = {"steps": None, "cancel": False, "text": "", "shading": [], "t": 0.0, "last_end": None, "quiet": []}
+OWN = __package__.rsplit(".", 1)[0]     # this plugin's handlers stay
 
 
 def busy():
@@ -80,11 +83,30 @@ def _restore_views(views):
             pass
 
 
+def _quiet_handlers():
+    """Other add-ons' depsgraph handlers off until the import ends (restored by _restore_handlers): each tick's
+    update ran them all, and some walk every object (InsYDIUM Nexus: 816 s of a 1253 s Cristaline import)."""
+    out = []
+    for handlers in (bpy.app.handlers.depsgraph_update_pre, bpy.app.handlers.depsgraph_update_post):
+        for i, f in reversed(list(enumerate(handlers))):
+            if not (getattr(f, "__module__", "") or "").startswith(OWN):
+                out.append((handlers, i, f))
+                del handlers[i]
+    return out
+
+
+def _restore_handlers(removed):
+    for handlers, i, f in reversed(removed):
+        if f not in handlers:
+            handlers.insert(min(i, len(handlers)), f)
+
+
 def start(steps):
     """Runs steps (a generator) on timer ticks. False when they can't run that way (headless)."""
     if bpy.app.background or busy() or not bpy.context.window_manager.windows:
         return False
-    _job.update(steps=steps, cancel=False, text="", shading=_solid_views(), t=time.perf_counter())
+    _job.update(steps=steps, cancel=False, text="", shading=_solid_views(), t=time.perf_counter(), last_end=None,
+                quiet=_quiet_handlers())
     win = bpy.context.window_manager.windows[0]
     try:
         with bpy.context.temp_override(window=win, screen=win.screen):
@@ -99,7 +121,9 @@ def _tick():
     steps = _job["steps"]
     if steps is None:
         return None
-    end = time.perf_counter() + TICK
+    now = time.perf_counter()
+    gap = now - _job["last_end"] if _job["last_end"] is not None else 0.0
+    end = now + min(TICK_MAX, max(TICK, WORK_PER_GAP * gap))
     try:
         while time.perf_counter() < end:
             next(steps)
@@ -111,12 +135,14 @@ def _tick():
         traceback.print_exc()
         _finish(e)
         return None
+    _job["last_end"] = time.perf_counter()
     return 0.0
 
 
 def _finish(error):
     _restore_views(_job["shading"])
-    _job.update(steps=None, shading=[], text="")
+    _restore_handlers(_job["quiet"])
+    _job.update(steps=None, shading=[], text="", quiet=[])
     _clear_status()
     win = next(iter(bpy.context.window_manager.windows), None)
     if win is not None:
@@ -137,7 +163,8 @@ def abort(*_args):
     except Exception:
         pass
     _restore_views(_job["shading"])
-    _job.update(shading=[], text="")
+    _restore_handlers(_job["quiet"])
+    _job.update(shading=[], text="", quiet=[])
     _clear_status()
 
 

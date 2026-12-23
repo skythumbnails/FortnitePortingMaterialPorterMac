@@ -210,12 +210,7 @@ public partial class AssetLoaderService : ObservableObject, IService, IResettabl
                 {
                     ClassNames = ["FortPlaysetPropItemDefinition"],
                     HideRarity = true,
-                    HidePredicate = (loader, asset, name) =>
-                    {
-                        if (loader.FilteredAssetBag.Contains(name)) return true;
-                        loader.FilteredAssetBag.Add(name);
-                        return false;
-                    },
+                    HidePredicate = (loader, asset, name) => !loader.FilteredAssetBag.TryAdd(name, 0),
                     AddStyleHandler = (loader, asset, name) =>
                     {
                         var path = asset.GetPathName();
@@ -250,12 +245,7 @@ public partial class AssetLoaderService : ObservableObject, IService, IResettabl
                         "FortWeaponMeleeItemDefinition", "FortCreativeWeaponMeleeItemDefinition", 
                         "FortCreativeWeaponRangedItemDefinition", "FortWeaponMeleeDualWieldItemDefinition"],
                     HideNames = ["_Harvest", "Weapon_Pickaxe_", "Weapons_Pickaxe_", "Dev_WID", "Juno"],
-                    HidePredicate = (loader, asset, name) =>
-                    {
-                        if (loader.FilteredAssetBag.Contains(name)) return true;
-                        loader.FilteredAssetBag.Add(name);
-                        return false;
-                    },
+                    HidePredicate = (loader, asset, name) => !loader.FilteredAssetBag.TryAdd(name, 0),
                     AddStyleHandler = (loader, asset, name) =>
                     {
                         var path = asset.GetPathName();
@@ -338,13 +328,7 @@ public partial class AssetLoaderService : ObservableObject, IService, IResettabl
                 {
                     ClassNames = ["FortTrapItemDefinition"],
                     HideNames = ["TID_Creative", "TID_Floor_Minigame_Trigger_Plate"],
-                    HidePredicate = (loader, asset, name) =>
-                    {
-                        if (loader.FilteredAssetBag.Contains(name)) return true;
-                        loader.FilteredAssetBag.Add(name);
-                        return false;
-                    }
-                    
+                    HidePredicate = (loader, asset, name) => !loader.FilteredAssetBag.TryAdd(name, 0)
                 },
                 new AssetLoader(EExportType.Vehicle)
                 {

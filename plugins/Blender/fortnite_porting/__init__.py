@@ -23,7 +23,7 @@ bl_info = {
     "description": "Import Server for Fortnite Porting",
     "author": "Half",
     "blender": (4, 2, 0),
-    "version": (4, 3, 7),
+    "version": (4, 3, 10),
     "category": "Import-Export",
 }
 
@@ -64,6 +64,8 @@ def scene_load_handler(filepath):
 
 def register():
     global server
+    from . import errjournal     # MP: tracebacks to the local error journal (opt-in by folder)
+    errjournal.install("fortnite_porting")
     profile = resolve_export_profile(bpy.app.version)
     server = Server.create()
     server.start()
@@ -87,6 +89,7 @@ def register():
     terrain_provider.register()
     from .material_porter import stepped     # MP: maps import across timer ticks
     stepped.register()     # MP
+    from .material_porter import scatter_camera; scatter_camera.register()     # MP: scatter cull without the active camera
 
 
 def unregister():
@@ -94,6 +97,7 @@ def unregister():
     terrain_provider.unregister()
     from .material_porter import stepped     # MP
     stepped.unregister()     # MP
+    from .material_porter import scatter_camera; scatter_camera.unregister()     # MP
     server.shutdown()
 
     bpy.app.handlers.load_post.remove(scene_load_handler)

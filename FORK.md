@@ -93,7 +93,7 @@ with the check changed.
   `# MP` (Python) or `<!-- MP -->` (XAML). Larger UI additions are fork UserControls placed there.
 - `patches/CUE4Parse/`: whole files laid over the `external/CUE4Parse` submodule (which the fork
   can't push to). Both workflows copy them in after checkout. They read UE 5.6 splines and the mixed
-  5.3/5.4 layouts of Fortnite 28.00 builds, the 5.6 ray tracing data of 33.x (UE 5.5) meshes, and 43.00's (UE 6.0) Mutable programs and meshes. After
+  5.3/5.4 layouts of Fortnite 28.00 builds, the 5.6 ray tracing data of 33.x (UE 5.5) meshes, and the Mutable programs and meshes of 43.00 and 44.10 (both UE 6.0), 44.00's material shader maps, and keep a GPU Niagara script's cooked shader resources unread (`UNiagaraScript.RawScriptResources`) and read each Niagara shader's data interface parameter offsets (`FNiagaraShaderMapContent.ReadShader`, a `ReadShader` hook in `MaterialResourceTypes.cs`). After
   updating the submodule, drop the ones upstream now handles.
 
 ## Releases
@@ -104,8 +104,14 @@ the middle one and resets the last).
 
 Pushing a tag `v<FP version>-mp.<MP version>` (`v4.3.5-mp.1.14.0`) runs
 `.github/workflows/build-release.yml`: a single-file `FortnitePortingMP.exe` released with
-`RELEASE_NOTES.md` as its text. FP's updater sees `-mp.` as a dev build, so
-`MaterialPorter/ForkUpdates.cs` checks the fork's own releases instead.
+`RELEASE_NOTES.md` as its text.
+
+The app updates itself with FP's updater (`UpdateService`, the update window and the
+`FortnitePorting.Updater` helper embedded in Release builds), pointed at the fork's releases:
+`MaterialPorter/ForkUpdates.cs` finds the newest release, the download must match the SHA-256 GitHub
+lists for the exe, then the helper swaps the exe and starts it again. `-mp.` makes the fork a dev build
+to FP, so FP's own check never runs. `FORTNITEPORTING_MP_UPDATE_FEED` points the check at another
+release list (testing); `MP_NO_SELF_UPDATE` turns it off.
 
 Apps from before this numbering only read GitHub's latest release, and only a whole number after
 `mp.`. A bridge tag has one (`v4.3.5-mp.154-1.13.0`) and the workflow marks it latest; plain tags are

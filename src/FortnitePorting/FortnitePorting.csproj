@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
-        <Version>4.3.7-mp.1.15.8</Version> <!-- MP: the upstream version we're merged with; Mac: the release's full version (Windows passes it with -p:Version) -->
+        <Version>4.3.10-mp.1.17.4</Version> <!-- MP: the upstream version we're merged with; Mac: the release's full version (Windows passes it with -p:Version) -->
         <OutputType>Exe</OutputType>
         <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
@@ -65,13 +65,18 @@
     </ItemGroup>
 
     <ItemGroup>
+        <PackageReference Include="AsyncImageLoader.Avalonia" />
         <PackageReference Include="Avalonia" />
+        <PackageReference Include="Avalonia.AvaloniaEdit" />
         <PackageReference Include="Avalonia.Desktop" />
         <PackageReference Include="Avalonia.Markup.Xaml.Loader" />
         <PackageReference Include="Avalonia.Themes.Fluent" />
         <PackageReference Condition="'$(Configuration)' == 'Debug'" Include="Avalonia.Diagnostics" />
         <PackageReference Include="Avalonia_Gif" />
         <PackageReference Include="AvaSourceGenerators" />
+        <PackageReference Include="Clowd.Clipboard" />
+        <PackageReference Include="Clowd.Clipboard.Gdi" />
+        <PackageReference Include="CommunityToolkit.Mvvm" />
         <PackageReference Include="ConcurrentHashSet" />
         <PackageReference Include="DiscordRichPresence" />
         <PackageReference Include="DynamicData" />
@@ -80,6 +85,7 @@
         <PackageReference Include="FluentAvaloniaUI" />
         <PackageReference Include="LibVLCSharp.Avalonia" />
         <PackageReference Include="Mapster" />
+        <PackageReference Include="Material.Icons" />
         <PackageReference Include="Material.Icons.Avalonia" />
         <PackageReference Include="Microsoft.AspNetCore.DataProtection" />
         <PackageReference Include="Microsoft.AspNetCore.DataProtection.Extensions" />
@@ -88,7 +94,11 @@
         <PackageReference Include="ReactiveUI" />
         <PackageReference Include="RestSharp" />
         <PackageReference Include="RestSharp.Serializers.NewtonsoftJson" />
+        <PackageReference Include="Serilog" />
+        <PackageReference Include="Serilog.Sinks.Console" />
         <PackageReference Include="Serilog.Sinks.File" />
+        <PackageReference Include="SixLabors.ImageSharp" />
+        <PackageReference Include="SixLabors.ImageSharp.Drawing" />
         <PackageReference Include="Supabase" />
         <PackageReference Include="System.Security.Cryptography.ProtectedData" />
         <PackageReference Include="Tomlyn" />
@@ -98,6 +108,18 @@
 
     <ItemGroup>
         <AvaloniaResource Include="Assets\**" />
+    </ItemGroup>
+
+    <PropertyGroup>
+        <!-- the updater is a Windows executable that swaps FortnitePorting.exe: only win-* builds carry it -->
+        <EmbedUpdater Condition="'$(EmbedUpdater)' == '' and '$(Configuration)' == 'Release' and $(RuntimeIdentifier.StartsWith('win'))">true</EmbedUpdater>
+        <UpdaterProject>$(MSBuildProjectDirectory)\..\FortnitePorting.Updater\FortnitePorting.Updater.csproj</UpdaterProject>
+        <UpdaterPublishDir>$(MSBuildProjectDirectory)\obj\updater\$(Configuration)\</UpdaterPublishDir>
+        <UpdaterExePath>$(UpdaterPublishDir)FortnitePorting.Updater.exe</UpdaterExePath>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(EmbedUpdater)' == 'true'">
+        <EmbeddedResource Include="$(UpdaterExePath)" LogicalName="FortnitePorting.Updater.exe" />
     </ItemGroup>
 
     <ItemGroup>
@@ -110,6 +132,17 @@
         <ProjectReference Include="..\FortnitePorting.Rendering\FortnitePorting.Rendering.csproj" />
         <ProjectReference Include="..\FortnitePorting.Shared\FortnitePorting.Shared.csproj" />
     </ItemGroup>
+
+    <Target Name="PublishUpdaterForEmbed"
+            BeforeTargets="BeforeBuild"
+            Condition="'$(EmbedUpdater)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+        <MSBuild Projects="$(UpdaterProject)"
+                 Targets="Restore;Publish"
+                 Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=true;PublishDir=$(UpdaterPublishDir)" />
+
+        <Error Condition="!Exists('$(UpdaterExePath)')"
+               Text="Updater publish did not produce $(UpdaterExePath)" />
+    </Target>
 
     <Import Project="..\..\plugins\Resources.props" />
 </Project>

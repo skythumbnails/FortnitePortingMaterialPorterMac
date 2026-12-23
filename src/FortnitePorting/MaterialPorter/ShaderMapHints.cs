@@ -1,6 +1,7 @@
 #nullable disable
 using global::CUE4Parse.UE4.Assets.Exports.Material;
 using global::CUE4Parse.UE4.Objects.UObject;
+using global::CUE4Parse.UE4.Objects.Core.Math;
 using Newtonsoft.Json.Linq;
 
 namespace FortnitePorting.MaterialPorter;
@@ -12,6 +13,14 @@ public sealed class ShaderTexture
     public string Path { get; set; }
     /// <summary>"2D", "Cube", "Array", "Volume" or "Virtual".</summary>
     public string Kind { get; set; }
+}
+
+/// <summary>A parameter's place in the material uniform buffer: Offset floats in, Count components.</summary>
+public sealed class ShaderEvaluation
+{
+    public string Param { get; set; }
+    public int Offset { get; set; }
+    public int Count { get; set; }
 }
 
 /// <summary>What a cooked material's compiled shader uses, read from its inline shader map.</summary>
@@ -27,6 +36,13 @@ public sealed class ShaderHints
     public int Preshaders { get; set; }
     /// <summary>Each preshader's parameters and final value under the instance chain's values (empty when they can't be decoded).</summary>
     public List<ShaderPreshader> PreshaderValues { get; set; } = new();
+    /// <summary>Where each parameter lands in the material's uniform buffer (UE 5.6+): float offset and component count.</summary>
+    public List<ShaderEvaluation> Evaluations { get; set; } = new();
+    /// <summary>UE 5.8+ Preshader2 bytecode (hex) that fills the rest of the buffer, its size in floats, and the numeric parameter defaults.</summary>
+    public string Preshader2 { get; set; }
+    public List<string> Preshader2Names { get; set; } = new();
+    public int BufferFloats { get; set; }
+    public List<float[]> ParamDefaults { get; set; } = new();
     /// <summary>Why something is missing (an undecodable preshader opcode...).</summary>
     public string Note { get; set; }
     /// <summary>Raw structures for exploration (env MATERIAL_PORTER_SHADER_DEBUG=1).</summary>
@@ -61,13 +77,15 @@ public static class ShaderMapHints
     // but expects an FMaterialShaderMapId that Fortnite's cooked maps no longer carry, so the read starts below it:
     // FShaderMapBase.Deserialize straight after the two flags. The maps follow the name table, which starts with the
     // type layout names; the package bytes give it away.
-    static List<FMaterialShaderMap> ReadMaps(global::CUE4Parse.FileProvider.IFileProvider provider, string master, JObject debug)
+    internal static List<FMaterialShaderMap> ReadMaps(global::CUE4Parse.FileProvider.IFileProvider provider, string master, JObject debug)
     {
         var maps = new List<FMaterialShaderMap>();
         var path = master.LastIndexOf('.') > master.LastIndexOf('/') ? master[..master.LastIndexOf('.')] : master;
         if (!provider.TrySavePackage(path, out var files)) return maps;
         // a package is one file (zen) or a header plus exports (legacy): the shader maps are in the exports
-        var data = files.OrderBy(f => f.Key.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) ? 0 : 1).SelectMany(f => f.Value).ToArray();
+        // (the editor-only .o.uasset some packages come with holds no shader map)
+        var data = files.Where(f => !f.Key.EndsWith(".o.uasset", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f.Key.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) ? 0 : 1).SelectMany(f => f.Value).ToArray();
         var marker = System.Text.Encoding.ASCII.GetBytes("FMaterialShaderMapContent\0");
         var at = data.AsSpan().IndexOf(marker);
         if (at < 12) return maps;
@@ -84,6 +102,7 @@ public static class ShaderMapHints
                 if (!proxy.ReadBoolean() || !proxy.ReadBoolean()) continue;      // bCooked, bValid
                 var map = new FMaterialShaderMap();
                 ((FShaderMapBase)map).Deserialize(proxy);                         // not FMaterialShaderMap's own: that reads a ShaderMapId first
+                if (proxy.Game >= global::CUE4Parse.UE4.Versions.EGame.GAME_UE6_0) map.ShaderMapId = new FMaterialShaderMapId(proxy);   // UE 6 writes it after each map
                 maps.Add(map);
             }
             catch (Exception e)
@@ -156,6 +175,20 @@ public static class ShaderMapHints
         hints.UsedScalars = hints.UsedScalars.Distinct().ToList();
         // SelectionColor is the editor's highlight, compiled into every material
         hints.UsedVectors = hints.UsedVectors.Distinct().Where(n => n != "SelectionColor").ToList();
+        var numeric = set.UniformNumericParameters ?? Array.Empty<FMaterialNumericParameterInfo>();
+        foreach (var e in set.UniformParameterEvaluations ?? Array.Empty<FMaterialUniformParameterEvaluation>())
+        {
+            if (e.ParameterIndex >= numeric.Length) continue;
+            var p = numeric[e.ParameterIndex];
+            hints.Evaluations.Add(new ShaderEvaluation { Param = p.ParameterInfo?.Name.Text, Offset = e.BufferOffset, Count = e.ComponentCount });
+            hints.ParamDefaults.Add(p.Value switch { float f => [f], FLinearColor c => [c.R, c.G, c.B, c.A], _ => [] });
+        }
+        if (set.UniformPreshaderData is { bPreshader2: true } pd)
+        {
+            hints.Preshader2 = Convert.ToHexString(pd.Data ?? []);
+            hints.Preshader2Names = (pd.Names ?? []).Select(n => n.Text).ToList();
+        }
+        hints.BufferFloats = (int) set.UniformPreshaderBufferSize * 4;
         hints.Preshaders = (set.UniformPreshaders?.Length ?? 0) + (set.UniformVectorPreshaders?.Length ?? 0) + (set.UniformScalarPreshaders?.Length ?? 0);
         LoadPrograms(set, hints);
 
@@ -248,7 +281,18 @@ public static class ShaderMapHints
         {
             Textures = h.Textures, UsedScalars = h.UsedScalars, UsedVectors = h.UsedVectors, Preshaders = h.Preshaders,
             Note = h.Note, Debug = h.Debug, Programs = h.Programs, Numeric = h.Numeric,
+            Evaluations = h.Evaluations, Preshader2 = h.Preshader2, Preshader2Names = h.Preshader2Names, BufferFloats = h.BufferFloats,
         };
+        // each buffer parameter's value under this instance chain, else the master's default; a scalar and a vector
+        // can share a name, so the default's size says which one this is
+        for (var i = 0; i < h.Evaluations.Count; i++)
+        {
+            var name = h.Evaluations[i].Param;
+            var vector = h.ParamDefaults[i].Length > 1;
+            copy.ParamDefaults.Add(name != null && !vector && scalars.TryGetValue(name, out var sc) ? [(float) sc]
+                : name != null && vector && vectors.TryGetValue(name, out var vc) ? vc.Select(v => (float) v).ToArray()
+                : h.ParamDefaults[i]);
+        }
         var undecoded = new SortedSet<string>();
         foreach (var program in h.Programs)
         {

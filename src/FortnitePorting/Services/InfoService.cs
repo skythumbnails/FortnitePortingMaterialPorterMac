@@ -58,6 +58,7 @@ public partial class InfoService : ObservableObject, IService, ILogEventSink
             .WriteTo.File(LogFilePath)
             .WriteTo.Sink(Info)
             .WriteTo.Sink(MaterialPorter.StatusLog.Instance)     // MP: the status line and its log
+            .WriteTo.Sink(MaterialPorter.ErrorJournal.Instance)     // MP
             .CreateLogger();
     }
 
@@ -155,12 +156,7 @@ public partial class InfoService : ObservableObject, IService, ILogEventSink
             new DialogButton
             {
                 Text = "Open Console",
-                Action = () => TaskService.Run(async () =>
-                {
-                    AppWM.OpenSettings();
-                    await Task.Delay(250);
-                    Navigation.Settings.Open<ConsoleView>();
-                })
+                Action = () => Navigation.CreateBuilder<ConsoleView>().Open()
             },
             new DialogButton
             {

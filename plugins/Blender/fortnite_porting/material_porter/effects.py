@@ -431,8 +431,9 @@ def _on_render(*_):
 
 
 def register():
-    from .effect_replay import offset
+    from .effect_replay import controls, offset
     offset.register()
+    controls.register()
     bpy.app.handlers.load_post.append(_on_load)
     bpy.app.handlers.render_pre.append(_on_render)
     bpy.app.handlers.frame_change_post.append(_on_render)      # for an animated camera
@@ -445,8 +446,9 @@ def unregister():
         if fn in handlers:
             handlers.remove(fn)
     bpy.msgbus.clear_by_owner(_ENGINE_OWNER)
-    from .effect_replay import offset
+    from .effect_replay import controls, offset
     offset.unregister()
+    controls.unregister()
 
 
 def finish(context, mesh, root):
@@ -504,8 +506,11 @@ def finish(context, mesh, root):
         root[effect_replay.KEY_REPEATS] = [int(x) for x in fx["Repeats"]]
         root[effect_replay.KEY_LENGTHS] = [int(x) for x in fx.get("Lengths") or []]
     from .bridge_import import on as bridge
-    if bridge(context):
-        # UE plays it (Bridge import): placed, its still pieces out of sight; a character's still settles on its bone
+    waiting = getattr(context, "mp_deferred_effects", None)
+    # Bridge import: a map's placed effects play in UE only; one imported on its own (Effects page, emote, contrail) also
+    # replays here, so Blender shows it with or without UE, and the bridge sends its program to UE
+    if bridge(context) and (waiting is not None or not fx.get("Exports")):
+        # UE plays it: placed, its still pieces out of sight; a character's still settles on its bone
         root["mp_level_system"] = str(fx.get("System") or "")
         root[effect_replay.KEY_SCALE] = float(context.scale)     # UE sizes the effect by it
         if fx.get("Sockets"):
@@ -515,7 +520,7 @@ def finish(context, mesh, root):
         for node in root.children:
             for piece in node.children:
                 piece.hide_render = piece.hide_viewport = True
-        if (waiting := getattr(context, "mp_deferred_effects", None)) is not None:
+        if waiting is not None:
             waiting.append(root)
             return
         # one sent on its own (Effects page, contrail, emote): UE starts it at the current frame, looped as the replay would
@@ -525,7 +530,7 @@ def finish(context, mesh, root):
             root[effect_replay.KEY_LOOP] = not root.get(effect_replay.KEY_REPEATS) and role not in ("trail", "swing", "event", "impact")
         return
     if not fx.get("Exports"):
-        # nothing can be played (GPU emitters only): its still pieces are put out of sight
+        # nothing can be played (an older app sends no program for GPU emitters only): its still pieces are put out of sight
         if root.parent is not None:
             for node in root.children:
                 for piece in node.children:
