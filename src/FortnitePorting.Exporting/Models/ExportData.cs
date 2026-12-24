@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using FortnitePorting.Exporting.Models;
@@ -33,6 +34,7 @@ public class ExportDataMeta : IDisposable
     private readonly CancellationTokenSource _cancellationSource = new();
 
     [JsonIgnore] public CancellationToken CancellationToken => _cancellationSource.Token;
+    [JsonIgnore] public ConcurrentDictionary<string, string> FailedSounds { get; } = new(StringComparer.OrdinalIgnoreCase); // name, reason
 
     public event ExportProgressUpdate UpdateProgress;
 

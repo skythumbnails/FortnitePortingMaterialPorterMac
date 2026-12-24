@@ -53,6 +53,7 @@ class ExactChoice:
         from .hook import cosmetic_material, exact_available, subsurface as subsurface_of, texture_cap
         from .landscape_layers import key as layers_key
         self.ctx = ctx
+        self.path = material_data.get("Path")
         # this slot's line in the import's log (progress.py), when an import is logging one
         self.record = getattr(ctx, "mp_material", None)
         if self.record is not None:
@@ -78,13 +79,16 @@ class ExactChoice:
             self.record["outcome"] = text
 
     def reusable(self, existing):
-        # a section the game doesn't draw is hidden again, not given a drawn one's material
+        from .hook import outgrown
+        # a section the game doesn't draw is hidden again, not given a drawn one's material; an approximation makes way
+        # for the exact material once the app has its graph
         return (not self.hidden and bool(existing.get("MPPreferFP")) == self.prefer_fp
                 and bool(existing.get("MPRimLight", self.rim_light)) == self.rim_light
                 and existing.get("MPSubsurface", self.subsurface) == self.subsurface
                 and existing.get("MPLandscapeLayers") == self.landscape
                 and existing.get("MPTextureCap", 0) == self.texture_cap
-                and bool(existing.get("MPBridge")) == self.bridge)
+                and bool(existing.get("MPBridge")) == self.bridge
+                and not outgrown(self.ctx, existing, self.path))
 
     def reused(self, material_slot, existing, material_data):
         """A reused material still needs this mesh's UV maps, outline and hidden elements."""

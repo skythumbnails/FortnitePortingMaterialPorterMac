@@ -38,7 +38,7 @@ cp "$RUNTIME/FortnitePorting" "$RUNTIME/FortnitePorting-unsigned"
 codesign --remove-signature "$RUNTIME/FortnitePorting-unsigned" 2>/dev/null || true
 clang -O2 -arch arm64 -mmacosx-version-min=11.0 -o "$CONTENTS/MacOS/FortnitePortingMPLauncher" "$ROOT/macos/launcher.c"
 sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD/" "$ROOT/macos/Info.plist" > "$CONTENTS/Info.plist"
-cp "$ROOT/macos/AppIcon.icns" "$CONTENTS/Resources/"
+cp "$ROOT/macos/AppIcon.icns" "$ROOT/macos/decoders/LICENSES.txt" "$CONTENTS/Resources/"
 find "$WORK/stage" \( -name '._*' -o -name '.DS_Store' \) -delete
 
 # ad-hoc sign every Mach-O in the runtime except the unsigned host, then the launcher, then seal the bundle

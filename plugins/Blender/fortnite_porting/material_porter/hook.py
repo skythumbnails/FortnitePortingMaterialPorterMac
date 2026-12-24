@@ -143,13 +143,29 @@ def _overlay(texture_data, override_parameters, values=None):
                               ("switches", switches)) if v}
 
 
-def _built(path, variant):
-    # fallbacks (island materials without a graph) from an older fallback builder are rebuilt
+def outgrown(context, existing, path):
+    """Whether `existing` is an approximation (no editor graph when it was built) of a material the app has the graph of
+    now: the game's editor data was missing or unreadable then. The app's answer is kept for the import."""
+    if "mp_fallback" not in existing or not path:
+        return False
+    job = _session(context)
+    if job["down"]:
+        return False
+    try:
+        return bool(job["app"].get("material", path).get("graph"))
+    except AppError:
+        return False
+
+
+def _built(path, variant, graph=None):
+    # fallbacks (island materials without a graph) from an older fallback builder are rebuilt, and any fallback once
+    # the app has the master's graph: a scene kept its approximations through every later import
     return next((m for m in bpy.data.materials if m.get(build.KEY_PATH) == path
                  and m.get(build.KEY_VARIANT, "") == variant and build.KEY_REPLACES not in m
                  and "mp_rvt_source" not in m
                  and m.get(build.KEY_REV, 1) >= build.BUILD_REVISION
-                 and m.get("mp_fallback", fallback.REVISION) >= fallback.REVISION), None)
+                 and m.get("mp_fallback", fallback.REVISION) >= fallback.REVISION
+                 and not (graph and "mp_fallback" in m)), None)
 
 
 def _material(job, entry, obj):
@@ -159,7 +175,7 @@ def _material(job, entry, obj):
     key = (entry["path"], variant)
     if key in built:
         return built[key]
-    mat = _built(*key)
+    mat = _built(*key, graph=entry.get("graph"))
     if mat is not None:
         from .texture_sizes import fit
         fit(app, mat, entry["path"])

@@ -17,27 +17,32 @@ public class DependencyService : IService
 
     public void EnsureNoodle() => EnsureResource("Assets/Dependencies/libnoodle.dylib", NoodleFile);
 
-    public readonly FileInfo BinkaDecoderFile = new(Path.Combine(App.DataFolder.FullName, "binka", OperatingSystem.IsWindows() ? "binkadec.exe" : "binkadec"));
-    public readonly FileInfo RadaDecoderFile = new(Path.Combine(App.DataFolder.FullName, "rada", OperatingSystem.IsWindows() ? "radadec.exe" : "radadec"));
-    public readonly FileInfo VgmStreamFile = new(Path.Combine(App.DataFolder.FullName, "vgmstream", OperatingSystem.IsWindows() ? "vgmstream-cli.exe" : "vgmstream-cli"));
+    private static readonly string Exe = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+    public readonly FileInfo BinkaDecoderFile = new(Path.Combine(App.DataFolder.FullName, "binka", $"binkadec{Exe}"));
+    public readonly FileInfo RadaDecoderFile = new(Path.Combine(App.DataFolder.FullName, "rada", $"radadec{Exe}"));
+    public readonly FileInfo VgmStreamFile = new(Path.Combine(App.DataFolder.FullName, "vgmstream", $"vgmstream-cli{Exe}"));
     
     public readonly DirectoryInfo VgmStreamFolder = new(Path.Combine(App.DataFolder.FullName, "vgmstream"));
 
     public void Ensure()
-{
-    TaskService.Run(() =>
     {
-        if (OperatingSystem.IsWindows())
+        TaskService.Run(() =>
         {
-            EnsureResource("Assets/Dependencies/binkadec.exe", BinkaDecoderFile);
-            EnsureResource("Assets/Dependencies/radadec.exe", RadaDecoderFile);
-        }
-        EnsureVgmStream();
-        EnsureBlenderExtensions();
-        EnsureUnrealPlugins();
-        FinishedEnsuring = true;
-    });
-}
+            if (OperatingSystem.IsMacOS())
+            {
+                EnsureMacDecoders();
+            }
+            else
+            {
+                EnsureResource("Assets/Dependencies/binkadec.exe", BinkaDecoderFile);
+                EnsureResource("Assets/Dependencies/radadec.exe", RadaDecoderFile);
+                EnsureVgmStream();
+            }
+            EnsureBlenderExtensions();
+            EnsureUnrealPlugins();
+            FinishedEnsuring = true;
+        });
+    }
 
     private void EnsureResource(string path, FileInfo targetFile)
     {
@@ -49,36 +54,44 @@ public class DependencyService : IService
         File.WriteAllBytes(targetFile.FullName, assetStream.ReadToEnd());
     }
 
-    private void EnsureVgmStream()
-{
-    if (VgmStreamFile is { Exists: true, Length: > 0 } ) return;
-    
-    VgmStreamFolder.Create();
-    var downloadUrl = OperatingSystem.IsWindows()
-        ? "https://github.com/vgmstream/vgmstream/releases/latest/download/vgmstream-win.zip"
-        : "https://github.com/vgmstream/vgmstream/releases/latest/download/vgmstream-mac.zip";
-    var file = Api.DownloadFile(downloadUrl, VgmStreamFolder);
-    if (file is null || !file.Exists || file.Length == 0) return;
-    
-    var zip = ZipFile.Open(file.FullName, ZipArchiveMode.Read);
-    foreach (var zipFile in zip.Entries)
+    // binkadec, radadec and vgmstream-cli for macOS, all carried by the app. vgmstream's own Mac download only starts
+    // with a set of Homebrew libraries installed, and it cannot decode RADA, which is what Fortnite's sounds use.
+    // How they are made: macos/decoders.
+    private void EnsureMacDecoders()
     {
-        using var zipStream = zipFile.Open();
-        using var fileStream = new FileStream(Path.Combine(VgmStreamFolder.FullName, zipFile.FullName), FileMode.OpenOrCreate, FileAccess.Write);
-        zipStream.CopyTo(fileStream);
+        EnsureExecutable("vgmstream-cli", VgmStreamFile);
+        EnsureExecutable("binkadec", BinkaDecoderFile);
+        EnsureExecutable("blink", new FileInfo(Path.Combine(RadaDecoderFile.DirectoryName!, "blink")));
+        EnsureExecutable("radadrive", new FileInfo(Path.Combine(RadaDecoderFile.DirectoryName!, "radadrive")));
+        EnsureResource("Assets/Dependencies/radadec.exe", new FileInfo(Path.Combine(RadaDecoderFile.DirectoryName!, "radadec.exe")));
+        EnsureExecutable("radadec", RadaDecoderFile);
     }
 
-    // ZipArchive drops the unix mode bits, so the extracted CLI lands non-executable and every
-    // Process.Start on it fails with EACCES. Windows doesn't care; everything else does.
-    // Refresh() is load-bearing: this FileInfo was constructed at service-construction time,
-    // before the download, and FileInfo caches Exists until you ask it to look again.
-    VgmStreamFile.Refresh();
-    if (!OperatingSystem.IsWindows() && VgmStreamFile.Exists)
-        File.SetUnixFileMode(VgmStreamFile.FullName,
+    private void EnsureExecutable(string name, FileInfo targetFile)
+    {
+        EnsureResource($"Assets/Dependencies/mac/{name}", targetFile);
+        File.SetUnixFileMode(targetFile.FullName,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
             UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
             UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-}
+    }
+
+    private void EnsureVgmStream()
+    {
+        if (VgmStreamFile is { Exists: true, Length: > 0 } ) return;
+        
+        VgmStreamFolder.Create();
+        var file = Api.DownloadFile("https://github.com/vgmstream/vgmstream/releases/latest/download/vgmstream-win.zip", VgmStreamFolder);
+        if (!file.Exists || file.Length == 0) return;
+        
+        var zip = ZipFile.Open(file.FullName, ZipArchiveMode.Read);
+        foreach (var zipFile in zip.Entries)
+        {
+            using var zipStream = zipFile.Open();
+            using var fileStream = new FileStream(Path.Combine(VgmStreamFolder.FullName, zipFile.FullName), FileMode.OpenOrCreate, FileAccess.Write);
+            zipStream.CopyTo(fileStream);
+        }
+    }
 
     public void EnsureBlenderExtensions()
     {

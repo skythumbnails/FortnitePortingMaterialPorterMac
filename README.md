@@ -29,7 +29,7 @@ It runs beside [FortnitePorting Mac](https://github.com/skythumbnails/FortnitePo
 - An Apple Silicon Mac, macOS 11 or later
 - Blender 5.x for live import (tested on 5.1.1; exact materials need 5.0 or newer)
 - Optional: VLC 3.x in Applications, for the cosmetic video previews
-- Optional: `brew install vgmstream`, for sound export
+- Optional: `brew install ffmpeg`, to save sounds as MP3 or OGG (WAV and FLAC work without it)
 
 ## macOS Security Warning
 
@@ -40,8 +40,8 @@ The app is not notarized by Apple, so macOS may warn the first time you open it.
 
 - **Effects replay on Blender 5.1.** The fork's effect replay, cloth replay, freeze and offset use a Blender
   5.2-only API (`NodesModifier.properties`); on 5.1 they go through the modifier's ID properties instead.
-- The FortnitePorting Mac patch set: native Oodle, macOS window chrome and file drag, `afplay`/`vgmstream` audio,
-  the Forge V4 material option.
+- The FortnitePorting Mac patch set: native Oodle, macOS window chrome and file drag, `afplay` playback,
+  sound decoders carried by the app, the Forge V4 material option.
 - Video previews use VLC.app when it is installed. The fork's updater is off (its releases are Windows builds).
 
 ## fpv-4.3.10/mpv-1.17.4 Mac update
@@ -62,6 +62,12 @@ Mac changes in this port:
 The rest is the FortnitePorting Mac patch set as in 1.15.8: registries read side by side, plugin manifests before
 `.uplugin` files, a screenful of icons at once, effects and animations with their listing outline kept in memory, and
 freezing or shifting an effect's replay on Blender 5.1.
+
+### 1.17.4.1 (Mac fix)
+
+- Sound exports work. Fortnite's sounds use the RADA codec, which the vgmstream the app used to download can't decode.
+  The decoders now come with the app (how they are built: [macos/decoders](macos/decoders)).
+- Materials that were approximated in an older scene are rebuilt exactly on the next import.
 
 ## Known Issues
 

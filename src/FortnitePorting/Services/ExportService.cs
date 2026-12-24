@@ -121,6 +121,13 @@ public class ExportService(
             }
 
             exportedProperly = !metaData.CancellationToken.IsCancellationRequested;
+
+            if (metaData.FailedSounds.IsEmpty) return;
+            if (serverType is EExportServerType.None) exportedProperly = false;
+
+            var count = metaData.FailedSounds.Count;
+            info.Message("Sound Export", $"{count} sound{(count == 1 ? string.Empty : "s")} could not be exported. {metaData.FailedSounds.First().Value}",
+                InfoBarSeverity.Error, closeTime: 10f);
         });
 
         // After a successful send, thousands of parsed UObjects/textures from this export are dead on
